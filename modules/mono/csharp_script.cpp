@@ -1789,7 +1789,9 @@ void CSharpInstance::mono_object_disposed(GCHandleIntPtr p_gchandle_to_free) {
 void CSharpInstance::mono_object_disposed_baseref(GCHandleIntPtr p_gchandle_to_free, bool p_is_finalizer, bool &r_delete_owner, bool &r_remove_script_instance) {
 #ifdef DEBUG_ENABLED
 	CRASH_COND(!base_ref_counted);
-	CRASH_COND(gchandle.is_released());
+	// The finalizer may find the handle already released: refcount_incremented() releases it
+	// when the owner is referenced again after the GC cleared the weak handle.
+	CRASH_COND(!p_is_finalizer && gchandle.is_released());
 #endif // DEBUG_ENABLED
 
 	// Must make sure event signals are not left dangling
@@ -1817,6 +1819,10 @@ void CSharpInstance::mono_object_disposed_baseref(GCHandleIntPtr p_gchandle_to_f
 			// could have already been collected. Instead we will create a new managed instance here.
 			if (!_internal_new_managed()) {
 				r_remove_script_instance = true;
+			} else if (Resource *resource = Object::cast_to<Resource>(owner)) {
+				// The new managed instance starts from its constructor defaults, so the state
+				// held in managed fields is lost. Read it back from the file the resource came from.
+				resource->reload_from_file();
 			}
 		}
 	}

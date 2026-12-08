@@ -41,6 +41,21 @@ void Gizmo3DHelper::initialize_handle_action(const Variant &p_initial_value, con
 	initial_transform = p_initial_transform;
 }
 
+// Live editing replays the action in the running game, where the edited scene is often placed somewhere
+// else, so a global position would move the node away from its parent there. Record the local one instead.
+void Gizmo3DHelper::_add_position_undo(EditorUndoRedoManager *p_undo_redo, Object *p_position_object, const StringName &p_position_property) {
+	Node3D *node = Object::cast_to<Node3D>(p_position_object);
+	if (node && p_position_property == SNAME("global_position")) {
+		Transform3D parent_global = node->get_global_transform() * node->get_transform().affine_inverse();
+		p_undo_redo->add_do_property(node, SNAME("position"), node->get_position());
+		p_undo_redo->add_undo_property(node, SNAME("position"), parent_global.affine_inverse().xform(initial_transform.get_origin()));
+		return;
+	}
+
+	p_undo_redo->add_do_property(p_position_object, p_position_property, p_position_object->get(p_position_property));
+	p_undo_redo->add_undo_property(p_position_object, p_position_property, initial_transform.get_origin());
+}
+
 void Gizmo3DHelper::get_segment(Camera3D *p_camera, const Point2 &p_point, Vector3 *r_segment) {
 	Transform3D gt = initial_transform;
 	Transform3D gi = gt.affine_inverse();
@@ -136,9 +151,8 @@ void Gizmo3DHelper::box_commit_handle(const String &p_action_name, bool p_cancel
 	EditorUndoRedoManager *ur = EditorUndoRedoManager::get_singleton();
 	ur->create_action(p_action_name);
 	ur->add_do_property(p_size_object, p_size_property, p_size_object->get(p_size_property));
-	ur->add_do_property(p_position_object, p_position_property, p_position_object->get(p_position_property));
 	ur->add_undo_property(p_size_object, p_size_property, initial_value);
-	ur->add_undo_property(p_position_object, p_position_property, initial_transform.get_origin());
+	_add_position_undo(ur, p_position_object, p_position_property);
 	ur->commit_action();
 }
 
@@ -260,8 +274,7 @@ void Gizmo3DHelper::cylinder_commit_handle(int p_id, const String &p_radius_acti
 	ur->add_undo_property(p_radius_object, p_radius_property, initial_value.operator Vector2().x);
 	ur->add_do_property(p_height_object, p_height_property, p_height_object->get(p_height_property));
 	ur->add_undo_property(p_height_object, p_height_property, initial_value.operator Vector2().y);
-	ur->add_do_property(p_position_object, p_position_property, p_position_object->get(p_position_property));
-	ur->add_undo_property(p_position_object, p_position_property, initial_transform.get_origin());
+	_add_position_undo(ur, p_position_object, p_position_property);
 	ur->commit_action();
 }
 
@@ -300,7 +313,6 @@ void Gizmo3DHelper::cone_frustum_commit_handle(int p_id, const String &p_radius_
 	ur->add_undo_property(p_radius_bottom_object, p_radius_bottom_property, initial_value.operator Vector3().y);
 	ur->add_do_property(p_height_object, p_height_property, p_height_object->get(p_height_property));
 	ur->add_undo_property(p_height_object, p_height_property, initial_value.operator Vector3().z);
-	ur->add_do_property(p_position_object, p_position_property, p_position_object->get(p_position_property));
-	ur->add_undo_property(p_position_object, p_position_property, initial_transform.get_origin());
+	_add_position_undo(ur, p_position_object, p_position_property);
 	ur->commit_action();
 }

@@ -43,6 +43,7 @@ class Gizmo3DHelper : public RefCounted {
 private:
 	void _cylinder_or_capsule_or_cone_frustum_set_handle(const Vector3 p_segment[2], int p_id, real_t &r_height, real_t &r_radius_top, real_t &r_radius_bottom, Vector3 &r_position, bool p_is_capsule, bool p_is_frustum);
 	String _cylinder_or_capsule_or_cone_frustum_get_handle_name(int p_id) const;
+	void _add_position_undo(class EditorUndoRedoManager *p_undo_redo, Object *p_position_object, const StringName &p_position_property);
 
 public:
 	/**

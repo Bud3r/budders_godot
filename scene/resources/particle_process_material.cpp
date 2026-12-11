@@ -966,8 +966,10 @@ void ParticleProcessMaterial::_update_shader() {
 				vec4(0.0, 0.0, 1.0, 0.0),
 				vec4(0.0, 0.0, 0.0, 1.0)
 			);
+		vec3 rotation_origin = TRANSFORM[3].xyz;
 		TRANSFORM[3].xyz = vec3(0.);
 		TRANSFORM = rz * ry * rx * TRANSFORM;
+		TRANSFORM[3].xyz = rotation_origin;
 	}
 )";
 	}

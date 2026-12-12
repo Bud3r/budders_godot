@@ -1190,7 +1190,7 @@ vec4 ssr_trace_reflection(SceneData scene_data, vec3 p_vertex, vec3 p_normal, ve
 
 	vec2 screen_size = vec2(textureSize(sampler2D(ssr_trace_hiz, SAMPLER_NEAREST_CLAMP), 0));
 	int mipmaps = textureQueryLevels(sampler2D(ssr_trace_hiz, SAMPLER_NEAREST_CLAMP));
-	bool orthogonal = scene_data.projection_matrix[3][3] == 1.0;
+	bool orthogonal = projection_matrix[3][3] == 1.0;
 
 	vec3 view_dir = orthogonal ? vec3(0.0, 0.0, -1.0) : normalize(p_vertex);
 	vec3 ray_dir = normalize(reflect(view_dir, p_normal));
@@ -1204,7 +1204,7 @@ vec4 ssr_trace_reflection(SceneData scene_data, vec3 p_vertex, vec3 p_normal, ve
 	}
 
 	vec3 screen_pos = p_screen_pos;
-	vec3 screen_ray_dir = ssr_trace_view_to_screen(scene_data.projection_matrix, end_pos) - screen_pos;
+	vec3 screen_ray_dir = ssr_trace_view_to_screen(projection_matrix, end_pos) - screen_pos;
 	screen_ray_dir /= abs(screen_ray_dir.z);
 	bool facing_camera = screen_ray_dir.z >= 0.0;
 
@@ -1225,7 +1225,9 @@ vec4 ssr_trace_reflection(SceneData scene_data, vec3 p_vertex, vec3 p_normal, ve
 
 	int cur_level = 0;
 	int cur_iteration = int(implementation_data.ssr_trace_max_steps);
-	float depth_tolerance = implementation_data.ssr_trace_depth_tolerance;
+	// The environment's tolerance holds within 10 m and grows with distance after that, since a
+	// depth texel covers metres at the range a sea surface reflects islands from.
+	float depth_tolerance_base = implementation_data.ssr_trace_depth_tolerance;
 
 	while (cur_level >= 0 && cur_iteration > 0 && t < t_max) {
 		vec3 cur_screen_pos = screen_pos + screen_ray_dir * t;
@@ -1243,9 +1245,9 @@ vec4 ssr_trace_reflection(SceneData scene_data, vec3 p_vertex, vec3 p_normal, ve
 		int mip_offset = hit ? -1 : +1;
 
 		if (cur_level == 0) {
-			float z0 = ssr_trace_screen_to_view(scene_data.inv_projection_matrix, vec3(0.5, 0.5, cell_depth)).z;
-			float z1 = ssr_trace_screen_to_view(scene_data.inv_projection_matrix, vec3(0.5, 0.5, cur_screen_pos.z)).z;
-			if ((z0 - z1) > depth_tolerance) {
+			float z0 = ssr_trace_screen_to_view(inv_projection_matrix, vec3(0.5, 0.5, cell_depth)).z;
+			float z1 = ssr_trace_screen_to_view(inv_projection_matrix, vec3(0.5, 0.5, cur_screen_pos.z)).z;
+			if ((z0 - z1) > depth_tolerance_base * max(1.0, -z1 * 0.1)) {
 				hit = false;
 				mip_offset = 0;
 			}
@@ -1269,8 +1271,9 @@ vec4 ssr_trace_reflection(SceneData scene_data, vec3 p_vertex, vec3 p_normal, ve
 		return vec4(0.0);
 	}
 
-	vec3 cur_pos = ssr_trace_screen_to_view(scene_data.inv_projection_matrix, cur_screen_pos);
-	vec3 hit_pos = ssr_trace_screen_to_view(scene_data.inv_projection_matrix, vec3(cur_screen_pos.xy, hit_depth));
+	vec3 cur_pos = ssr_trace_screen_to_view(inv_projection_matrix, cur_screen_pos);
+	vec3 hit_pos = ssr_trace_screen_to_view(inv_projection_matrix, vec3(cur_screen_pos.xy, hit_depth));
+	float depth_tolerance = depth_tolerance_base * max(1.0, -cur_pos.z * 0.1);
 	float confidence = 1.0 - smoothstep(0.0, depth_tolerance, length(cur_pos - hit_pos));
 	float validity = clamp(confidence * confidence, 0.0, 1.0);
 
@@ -2449,7 +2452,7 @@ void fragment_shader(in SceneData scene_data) {
 #if defined(SCREEN_SPACE_REFLECTIONS_USED) && !defined(USE_MULTIVIEW)
 		if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_TRACE_SSR)) {
 			vec3 geom_normal = normalize(cross(dFdx(vertex), dFdy(vertex)));
-			vec3 to_camera = scene_data.projection_matrix[3][3] == 1.0 ? vec3(0.0, 0.0, 1.0) : -vertex;
+			vec3 to_camera = projection_matrix[3][3] == 1.0 ? vec3(0.0, 0.0, 1.0) : -vertex;
 			if (dot(geom_normal, to_camera) < 0.0) {
 				geom_normal = -geom_normal;
 			}

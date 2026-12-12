@@ -1727,6 +1727,66 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 	}
 }
 
+void SSEffects::ssr_trace_build_hiz(Ref<RenderSceneBuffersRD> p_render_buffers, RendererRD::CopyEffects &p_copy_effects) {
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	ERR_FAIL_NULL(uniform_set_cache);
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL(material_storage);
+
+	Size2i size = p_render_buffers->get_internal_size();
+	uint32_t mipmaps = 1;
+	for (Size2i s = size; s.width > 1 && s.height > 1; s /= 2) {
+		++mipmaps;
+	}
+
+	p_render_buffers->create_texture(RB_SCOPE_SSR_TRACE, RB_HIZ, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, size, 1, mipmaps);
+
+	RID nearest_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST_WITH_MIPMAPS, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+
+	RD::get_singleton()->draw_command_begin_label("SSR Trace HI-Z");
+
+	RID depth_texture = p_render_buffers->get_depth_texture(0);
+	p_copy_effects.copy_depth_to_rect(depth_texture, p_render_buffers->get_texture_slice(RB_SCOPE_SSR_TRACE, RB_HIZ, 0, 0), Rect2i(Vector2i(), size));
+
+	for (uint32_t m = 1; m < mipmaps; m++) {
+		ScreenSpaceReflectionHizPushConstant push_constant;
+		push_constant.screen_size[0] = MAX(1, size.width >> m);
+		push_constant.screen_size[1] = MAX(1, size.height >> m);
+
+		RID source = m == 1 ? depth_texture : p_render_buffers->get_texture_slice(RB_SCOPE_SSR_TRACE, RB_HIZ, 0, m - 1);
+		RID dest = p_render_buffers->get_texture_slice(RB_SCOPE_SSR_TRACE, RB_HIZ, 0, m);
+
+		Size2i parent_size = RD::get_singleton()->texture_size(source);
+		bool is_width_odd = (parent_size.width % 2) != 0;
+		bool is_height_odd = (parent_size.height % 2) != 0;
+
+		int32_t hiz_mode;
+		if (is_width_odd && is_height_odd) {
+			hiz_mode = SCREEN_SPACE_REFLECTION_HIZ_ODD_WIDTH_AND_HEIGHT;
+		} else if (is_width_odd) {
+			hiz_mode = SCREEN_SPACE_REFLECTION_HIZ_ODD_WIDTH;
+		} else if (is_height_odd) {
+			hiz_mode = SCREEN_SPACE_REFLECTION_HIZ_ODD_HEIGHT;
+		} else {
+			hiz_mode = SCREEN_SPACE_REFLECTION_HIZ_DEFAULT;
+		}
+
+		RID hiz_shader = ssr.hiz_shader.version_get_shader(ssr.hiz_shader_version, hiz_mode);
+
+		RD::Uniform u_source(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>{ nearest_sampler, source });
+		RD::Uniform u_dest(RD::UNIFORM_TYPE_IMAGE, 1, dest);
+
+		RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssr.hiz_pipelines[hiz_mode].get_rid());
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(hiz_shader, 0, u_source, u_dest), 0);
+		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, push_constant.screen_size[0], push_constant.screen_size[1], 1);
+		RD::get_singleton()->compute_list_end();
+	}
+
+	RD::get_singleton()->draw_command_end_label();
+}
+
 /* Subsurface scattering */
 
 void SSEffects::sss_set_quality(RSE::SubSurfaceScatteringQuality p_quality) {

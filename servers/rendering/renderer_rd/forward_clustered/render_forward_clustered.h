@@ -316,6 +316,11 @@ private:
 			float volumetric_fog_inv_length;
 			float volumetric_fog_detail_spread;
 			uint32_t volumetric_fog_pad;
+
+			uint32_t ssr_trace_max_steps;
+			float ssr_trace_depth_tolerance;
+			float ssr_trace_fade_in;
+			float ssr_trace_fade_out;
 		};
 
 		struct PushConstantUbershader {
@@ -422,6 +427,8 @@ private:
 		bool used_sss = false;
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
+		bool used_screen_space_reflections = false;
+		bool ssr_trace_ready = false;
 
 		struct ShadowPass {
 			uint32_t element_from;
@@ -502,6 +509,7 @@ private:
 			FLAG_USES_PARTICLE_TRAILS = 65536,
 			FLAG_USES_MOTION_VECTOR = 131072,
 			FLAG_USES_STENCIL = 262144,
+			FLAG_USES_SCREEN_SPACE_REFLECTIONS = 524288,
 		};
 
 		union {

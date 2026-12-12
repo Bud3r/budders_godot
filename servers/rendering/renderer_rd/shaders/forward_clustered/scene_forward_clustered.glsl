@@ -1202,6 +1202,144 @@ vec3 encode24(vec3 v) {
 }
 #endif // MODE_RENDER_NORMAL_ROUGHNESS
 
+#if defined(SCREEN_SPACE_REFLECTIONS_USED) && !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(USE_MULTIVIEW)
+
+vec3 ssr_trace_view_to_screen(mat4 p_projection, vec3 p_view) {
+	vec4 pos = p_projection * vec4(p_view, 1.0);
+	pos.xyz /= pos.w;
+	return vec3(pos.xy * 0.5 + 0.5, pos.z);
+}
+
+vec3 ssr_trace_screen_to_view(mat4 p_inv_projection, vec3 p_screen) {
+	vec4 pos = p_inv_projection * vec4(p_screen.xy * 2.0 - 1.0, p_screen.z, 1.0);
+	return pos.xyz / pos.w;
+}
+
+// The hierarchical trace of screen_space_reflection.glsl, started from this fragment rather than from the depth
+// buffer. It marches the opaque depth (ssr_trace_hiz) and reads the opaque colour of this frame (color_buffer),
+// so a transparent surface reflects everything drawn before it. Returns premultiplied colour, validity in alpha.
+vec4 ssr_trace_reflection(SceneData scene_data, vec3 p_vertex, vec3 p_normal, vec3 p_geom_normal, float p_roughness, vec3 p_screen_pos) {
+	if (p_roughness >= 0.7) {
+		return vec4(0.0);
+	}
+
+	vec2 screen_size = vec2(textureSize(sampler2D(ssr_trace_hiz, SAMPLER_NEAREST_CLAMP), 0));
+	int mipmaps = textureQueryLevels(sampler2D(ssr_trace_hiz, SAMPLER_NEAREST_CLAMP));
+	bool orthogonal = scene_data.projection_matrix[3][3] == 1.0;
+
+	vec3 view_dir = orthogonal ? vec3(0.0, 0.0, -1.0) : normalize(p_vertex);
+	vec3 ray_dir = normalize(reflect(view_dir, p_normal));
+	if (dot(ray_dir, p_geom_normal) < 0.0) {
+		ray_dir = normalize(reflect(ray_dir, p_geom_normal));
+	}
+
+	vec3 end_pos = p_vertex + ray_dir;
+	if (end_pos.z > 0.0) {
+		end_pos -= ray_dir / ray_dir.z * (end_pos.z + 0.00001);
+	}
+
+	vec3 screen_pos = p_screen_pos;
+	vec3 screen_ray_dir = ssr_trace_view_to_screen(scene_data.projection_matrix, end_pos) - screen_pos;
+	screen_ray_dir /= abs(screen_ray_dir.z);
+	bool facing_camera = screen_ray_dir.z >= 0.0;
+
+	vec2 t0 = (vec2(0.0) - screen_pos.xy) / screen_ray_dir.xy;
+	vec2 t1 = (vec2(1.0) - screen_pos.xy) / screen_ray_dir.xy;
+	vec2 t2 = max(t0, t1);
+	float t_max = min(t2.x, t2.y);
+
+	vec2 cell_step = vec2(screen_ray_dir.x < 0.0 ? -1.0 : 1.0, screen_ray_dir.y < 0.0 ? -1.0 : 1.0);
+
+	float t;
+	{
+		vec2 cell_index = floor(screen_pos.xy * screen_size);
+		vec2 new_cell_pos = ((cell_index + clamp(cell_step, vec2(0.0), vec2(1.0))) / screen_size) + cell_step * 0.000001;
+		vec2 pos_t = (new_cell_pos - screen_pos.xy) / screen_ray_dir.xy;
+		t = min(pos_t.x, pos_t.y);
+	}
+
+	int cur_level = 0;
+	int cur_iteration = int(implementation_data.ssr_trace_max_steps);
+	float depth_tolerance = implementation_data.ssr_trace_depth_tolerance;
+
+	while (cur_level >= 0 && cur_iteration > 0 && t < t_max) {
+		vec3 cur_screen_pos = screen_pos + screen_ray_dir * t;
+
+		vec2 cell_count = max(vec2(1.0), floor(screen_size / float(1 << cur_level)));
+		vec2 cell_index = floor(cur_screen_pos.xy * cell_count);
+		float cell_depth = texelFetch(sampler2D(ssr_trace_hiz, SAMPLER_NEAREST_CLAMP), ivec2(cell_index), cur_level).x;
+		float depth_t = (cell_depth - screen_pos.z) * screen_ray_dir.z;
+
+		vec2 new_cell_pos = ((cell_index + clamp(cell_step, vec2(0.0), vec2(1.0))) / cell_count) + cell_step * 0.000001;
+		vec2 pos_t = (new_cell_pos - screen_pos.xy) / screen_ray_dir.xy;
+		float edge_t = min(pos_t.x, pos_t.y);
+
+		bool hit = facing_camera ? (t <= depth_t) : (depth_t <= edge_t);
+		int mip_offset = hit ? -1 : +1;
+
+		if (cur_level == 0) {
+			float z0 = ssr_trace_screen_to_view(scene_data.inv_projection_matrix, vec3(0.5, 0.5, cell_depth)).z;
+			float z1 = ssr_trace_screen_to_view(scene_data.inv_projection_matrix, vec3(0.5, 0.5, cur_screen_pos.z)).z;
+			if ((z0 - z1) > depth_tolerance) {
+				hit = false;
+				mip_offset = 0;
+			}
+		}
+
+		if (hit) {
+			if (!facing_camera) {
+				t = max(t, depth_t);
+			}
+		} else {
+			t = edge_t;
+		}
+
+		cur_level = min(cur_level + mip_offset, mipmaps - 1);
+		--cur_iteration;
+	}
+
+	vec3 cur_screen_pos = screen_pos + screen_ray_dir * t;
+	float hit_depth = texelFetch(sampler2D(ssr_trace_hiz, SAMPLER_NEAREST_CLAMP), clamp(ivec2(cur_screen_pos.xy * screen_size), ivec2(0), ivec2(screen_size) - 1), 0).x;
+	if (t >= t_max || hit_depth == 0.0) {
+		return vec4(0.0);
+	}
+
+	vec3 cur_pos = ssr_trace_screen_to_view(scene_data.inv_projection_matrix, cur_screen_pos);
+	vec3 hit_pos = ssr_trace_screen_to_view(scene_data.inv_projection_matrix, vec3(cur_screen_pos.xy, hit_depth));
+	float confidence = 1.0 - smoothstep(0.0, depth_tolerance, length(cur_pos - hit_pos));
+	float validity = clamp(confidence * confidence, 0.0, 1.0);
+
+	vec2 hit_pixel_pos = cur_screen_pos.xy * screen_size;
+	vec2 margin = vec2((screen_size.x + screen_size.y) * 0.05);
+	vec2 margin_grad = mix(screen_size - hit_pixel_pos, hit_pixel_pos, lessThan(hit_pixel_pos, screen_size * 0.5));
+	validity *= smoothstep(0.0, margin.x * margin.y, margin_grad.x * margin_grad.y);
+
+	float ray_len = length(screen_ray_dir.xy * t);
+	float fade_in = implementation_data.ssr_trace_fade_in == 0.0 ? 1.0 : pow(clamp(ray_len, 0.0, 1.0), implementation_data.ssr_trace_fade_in);
+	float fade_out = implementation_data.ssr_trace_fade_out == 0.0 ? 1.0 : pow(clamp(1.0 - ray_len, 0.0, 1.0), implementation_data.ssr_trace_fade_out);
+	float fade = fade_in * fade_out;
+	validity *= fade > 0.999 ? 1.0 : fade;
+
+	if (validity <= 0.0) {
+		return vec4(0.0);
+	}
+
+	float mip_level = 0.0;
+	if (p_roughness > 0.001) {
+		float cone_angle = min(p_roughness, 0.999) * M_PI * 0.5;
+		float a = 2.0 * tan(cone_angle) * ray_len;
+		float h = ray_len;
+		float blur_radius = (a * (sqrt(a * a + 4.0 * h * h) - a)) / (4.0 * h);
+		mip_level = log2(blur_radius * max(screen_size.x, screen_size.y) / 16.0 + 1.0);
+		mip_level *= pow(clamp(1.25 - ray_len, 0.0, 1.0), 0.2);
+	}
+
+	vec3 color = textureLod(sampler2D(color_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), cur_screen_pos.xy, mip_level).rgb;
+	return vec4(color, 1.0) * validity;
+}
+
+#endif // SCREEN_SPACE_REFLECTIONS_USED
+
 void fragment_shader(in SceneData scene_data) {
 	uint instance_index = instance_index_interp;
 
@@ -2226,6 +2364,20 @@ void fragment_shader(in SceneData scene_data) {
 			// Alpha is premultiplied.
 			indirect_specular_light = indirect_specular_light * (1.0 - ssr.a) + ssr.rgb;
 		}
+
+#if defined(SCREEN_SPACE_REFLECTIONS_USED) && !defined(USE_MULTIVIEW)
+		if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_TRACE_SSR)) {
+			vec3 geom_normal = normalize(cross(dFdx(vertex), dFdy(vertex)));
+			vec3 to_camera = scene_data.projection_matrix[3][3] == 1.0 ? vec3(0.0, 0.0, 1.0) : -vertex;
+			if (dot(geom_normal, to_camera) < 0.0) {
+				geom_normal = -geom_normal;
+			}
+
+			vec4 ssr = ssr_trace_reflection(scene_data, vertex, normal, geom_normal, roughness, vec3(screen_uv, gl_FragCoord.z));
+			ssr *= smoothstep(0.0, 1.0, 1.0 - clamp((roughness - 0.6) / (0.7 - 0.6), 0.0, 1.0));
+			indirect_specular_light = indirect_specular_light * (1.0 - ssr.a) + ssr.rgb;
+		}
+#endif
 	}
 #endif // AMBIENT_LIGHT_DISABLED
 

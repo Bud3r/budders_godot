@@ -97,6 +97,19 @@ class RenderingServerDefault : public RenderingServer {
 
 	void _call_on_render_thread(const Callable &p_callable);
 
+	// Environment variable GODOT_RS_SYNC_REPORT=1: every 600 frames, print which calls made the main
+	// thread wait for the render thread.
+	struct SyncStat {
+		uint64_t count = 0;
+		uint64_t usec = 0;
+	};
+	static inline bool sync_report = false;
+	static inline HashMap<const char *, SyncStat> sync_stats;
+	static inline SyncStat frame_sync_stat;
+	static inline uint64_t sync_report_frames = 0;
+	static void _record_sync(const char *p_function);
+	static void _print_sync_report();
+
 public:
 	//if editor is redrawing when it shouldn't, enable this and put a breakpoint in _changes_changed()
 	//#define DEBUG_CHANGES
@@ -121,7 +134,10 @@ public:
 #ifdef DEBUG_SYNC
 #define SYNC_DEBUG print_line("sync on: " + String(__FUNCTION__));
 #else
-#define SYNC_DEBUG
+#define SYNC_DEBUG \
+	if (unlikely(sync_report)) { \
+		_record_sync(__FUNCTION__); \
+	}
 #endif
 
 #ifdef DEBUG_ENABLED

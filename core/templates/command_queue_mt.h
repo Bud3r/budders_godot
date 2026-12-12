@@ -38,6 +38,8 @@
 #include "core/templates/tuple.h"
 #include "core/typedefs.h"
 
+#include <chrono>
+
 class CommandQueueMT {
 	static const size_t MAX_COMMAND_SIZE = 1024;
 
@@ -214,6 +216,7 @@ class CommandQueueMT {
 	}
 
 	_FORCE_INLINE_ void _wait_for_sync(MutexLock<BinaryMutex> &p_lock) {
+		const auto wait_begin = std::chrono::steady_clock::now();
 		sync_awaiters++;
 		uint32_t sync_head_goal = sync_tail;
 		do {
@@ -221,11 +224,15 @@ class CommandQueueMT {
 		} while (sync_head < sync_head_goal);
 		sync_awaiters--;
 		_prevent_sync_wraparound();
+		last_sync_wait_usec = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - wait_begin).count();
 	}
 
 	void _no_op() {}
 
 public:
+	// How long the calling thread's latest sync waited.
+	inline static thread_local uint64_t last_sync_wait_usec = 0;
+
 	template <typename T, typename M, typename... Args>
 	void push(T *p_instance, M p_method, Args &&...p_args) {
 		// Standard command, no sync.

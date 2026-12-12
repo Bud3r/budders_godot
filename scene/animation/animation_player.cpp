@@ -718,6 +718,10 @@ void AnimationPlayer::advance(double p_time) {
 	AnimationMixer::advance(p_time);
 }
 
+bool AnimationPlayer::_can_advance_in_group() {
+	return !playback.started && AnimationMixer::_can_advance_in_group();
+}
+
 void AnimationPlayer::_check_immediately_after_start() {
 	if (playback.started) {
 		_process_animation(0); // Force process current key for Discrete/Method/Audio/AnimationPlayback. Then, started flag is cleared.

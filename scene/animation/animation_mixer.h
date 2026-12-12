@@ -365,6 +365,19 @@ protected:
 	Variant post_process_key_value(const Ref<Animation> &p_anim, int p_track, Variant p_value, ObjectID p_object_id, int p_object_sub_idx = -1);
 	GDVIRTUAL5RC(Variant, _post_process_key_value, Ref<Animation>, int, Variant, ObjectID, int);
 
+	// advance_group() samples on worker threads (BLEND_PASS_SAMPLE), then runs the tracks that call into
+	// other objects on the calling thread (BLEND_PASS_EFFECTS).
+	enum BlendPass {
+		BLEND_PASS_ALL,
+		BLEND_PASS_SAMPLE,
+		BLEND_PASS_EFFECTS,
+	};
+	BlendPass blend_pass = BLEND_PASS_ALL;
+	bool blend_effects_skipped = false;
+	bool in_advance_group = false;
+	virtual bool _can_advance_in_group();
+	static void _advance_group_sample(void *p_userdata, uint32_t p_index);
+
 	void _blend_init();
 	virtual bool _blend_pre_process(double p_delta, int p_track_count, const AHashMap<NodePath, int> &p_track_map);
 	virtual void _blend_capture(double p_delta);
@@ -458,6 +471,7 @@ public:
 	void make_animation_instance(const StringName &p_name, const PlaybackInfo &p_playback_info);
 	void clear_animation_instances();
 	virtual void advance(double p_time);
+	static void advance_group(const TypedArray<AnimationMixer> &p_mixers, const PackedFloat64Array &p_deltas);
 	virtual void clear_caches(); // Must be called by hand if an animation was modified after added.
 
 	/* ---- Capture feature ---- */

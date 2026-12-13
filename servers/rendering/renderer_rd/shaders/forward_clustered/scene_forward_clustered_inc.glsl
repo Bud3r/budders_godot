@@ -193,6 +193,7 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL (1 << 1)
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR (1 << 2)
 #define SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR (1 << 3)
+#define SCREEN_SPACE_EFFECTS_FLAGS_TRACE_SSR (1 << 4)
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer OmniLights {
 	LightData data[];
@@ -340,6 +341,11 @@ struct ImplementationData {
 	float volumetric_fog_inv_length;
 	float volumetric_fog_detail_spread;
 	uint volumetric_fog_pad;
+
+	uint ssr_trace_max_steps;
+	float ssr_trace_depth_tolerance;
+	float ssr_trace_fade_in;
+	float ssr_trace_fade_out;
 };
 
 layout(set = 1, binding = 1, std140) uniform ImplementationDataBlock {
@@ -479,6 +485,9 @@ layout(set = 1, binding = 34) uniform texture2D ssil_buffer;
 layout(set = 1, binding = 35) uniform texture2D ssr_buffer;
 layout(set = 1, binding = 36) uniform texture2D ssr_mip_level_buffer;
 #endif // USE_MULTIVIEW
+
+// Opaque depth with a max-depth mip chain, for materials that trace their own reflections.
+layout(set = 1, binding = 37) uniform texture2D ssr_trace_hiz;
 
 #endif
 

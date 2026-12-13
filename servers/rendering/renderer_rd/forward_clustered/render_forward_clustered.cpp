@@ -769,6 +769,13 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 				}
 			}
 		}
+		if (!p_opaque_render_buffers && scene_state.ssr_trace_ready) {
+			ss_flags |= (1 << 4);
+			scene_state.ubo.ssr_trace_max_steps = environment_get_ssr_max_steps(p_render_data->environment);
+			scene_state.ubo.ssr_trace_depth_tolerance = environment_get_ssr_depth_tolerance(p_render_data->environment);
+			scene_state.ubo.ssr_trace_fade_in = environment_get_ssr_fade_in(p_render_data->environment);
+			scene_state.ubo.ssr_trace_fade_out = environment_get_ssr_fade_out(p_render_data->environment);
+		}
 		scene_state.ubo.ss_effects_flags = ss_flags;
 	} else {
 		scene_state.ubo.ss_effects_flags = 0;
@@ -929,6 +936,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		scene_state.used_depth_texture = false;
 		scene_state.used_lightmap = false;
 		scene_state.used_opaque_stencil = false;
+		scene_state.used_screen_space_reflections = false;
 	}
 	uint32_t lightmap_captures_used = 0;
 
@@ -1174,6 +1182,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				}
 				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DEPTH_TEXTURE) {
 					scene_state.used_depth_texture = true;
+				}
+				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_SPACE_REFLECTIONS) {
+					scene_state.used_screen_space_reflections = true;
 				}
 				if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) && !force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
 					scene_state.used_opaque_stencil = true;
@@ -2385,6 +2396,13 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 	}
 
+	scene_state.ssr_trace_ready = false;
+	if (scene_state.used_screen_space_reflections && rb_data.is_valid() && !is_reflection_probe && rb->get_view_count() == 1 && is_environment(p_render_data->environment) && !p_render_data->transparent_bg && rb->has_depth_texture() && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
+		RENDER_TIMESTAMP("SSR Trace HI-Z");
+		ss_effects->ssr_trace_build_hiz(rb, *copy_effects);
+		scene_state.ssr_trace_ready = true;
+	}
+
 	{
 		if (using_separate_specular) {
 			// Our specular will be combined back in (and effects, subsurface scattering and/or ssr applied),
@@ -2415,6 +2433,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	uint32_t transparent_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false);
 
 	rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, radiance_texture, samplers, transparent_pass_uniform_buffer_index, true);
+	scene_state.ssr_trace_ready = false;
 
 	{
 		uint32_t transparent_color_pass_flags = (color_pass_flags | uint32_t(COLOR_PASS_FLAG_TRANSPARENT)) & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR);
@@ -3761,6 +3780,14 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.append_id(texture);
 		uniforms.push_back(u);
 	}
+	{
+		RD::Uniform u;
+		u.binding = 37;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		RID hiz = (p_render_list == RENDER_LIST_ALPHA && scene_state.ssr_trace_ready && rb.is_valid() && rb->has_texture(RB_SCOPE_SSR_TRACE, RB_HIZ)) ? rb->get_texture(RB_SCOPE_SSR_TRACE, RB_HIZ) : RID();
+		u.append_id(hiz.is_valid() ? hiz : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		uniforms.push_back(u);
+	}
 
 	return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, RENDER_PASS_UNIFORM_SET, uniforms);
 }
@@ -4186,6 +4213,10 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 
 	if (p_material->shader_data->stencil_enabled) {
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL;
+	}
+
+	if (p_material->shader_data->uses_screen_space_reflections) {
+		flags |= GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_SPACE_REFLECTIONS;
 	}
 
 	if (p_material->shader_data->uses_alpha_pass()) {

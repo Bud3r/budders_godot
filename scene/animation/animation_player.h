@@ -150,6 +150,7 @@ protected:
 
 	// Make animation instances.
 	virtual bool _blend_pre_process(double p_delta, int p_track_count, const AHashMap<NodePath, int> &p_track_map) override;
+	virtual bool _can_advance_in_group() override;
 	virtual void _blend_capture(double p_delta) override;
 	virtual void _blend_post_process() override;
 

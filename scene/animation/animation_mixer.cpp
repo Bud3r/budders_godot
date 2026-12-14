@@ -31,10 +31,14 @@
 #include "animation_mixer.h"
 #include "animation_mixer.compat.inc"
 
+#include <thread>
+
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
+#include "core/templates/safe_refcount.h"
 #include "core/string/string_name.h"
 #include "scene/2d/audio_stream_player_2d.h"
 #include "scene/animation/animation_player.h"
@@ -1276,6 +1280,14 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 				blend = blend / track->total_weight;
 			}
 			Animation::TrackType ttype = animation_track->type;
+			if (unlikely(blend_pass != BLEND_PASS_ALL)) {
+				bool effect = ttype == Animation::TYPE_METHOD || ttype == Animation::TYPE_AUDIO || ttype == Animation::TYPE_ANIMATION ||
+						(ttype == Animation::TYPE_VALUE && callback_mode_discrete != ANIMATION_CALLBACK_MODE_DISCRETE_FORCE_CONTINUOUS && a->value_track_get_update_mode(i) == Animation::UPDATE_DISCRETE);
+				if (effect != (blend_pass == BLEND_PASS_EFFECTS)) {
+					blend_effects_skipped |= effect;
+					continue;
+				}
+			}
 			track->root_motion = root_motion_track == animation_track->path;
 			switch (ttype) {
 				case Animation::TYPE_POSITION_3D: {
@@ -2113,6 +2125,167 @@ void AnimationMixer::advance(double p_time) {
 	_process_animation(p_time);
 }
 
+bool AnimationMixer::_can_advance_in_group() {
+	return !GDVIRTUAL_IS_OVERRIDDEN(_post_process_key_value);
+}
+
+struct AnimationMixerGroupWork {
+	LocalVector<AnimationMixer *> mixers;
+	// Code run on the calling thread (method tracks, setters, signals) can free any mixer, so the
+	// calling thread looks each one up again by ID before touching it.
+	LocalVector<ObjectID> ids;
+	LocalVector<double> deltas;
+	SafeNumeric<uint32_t> next;
+	SafeNumeric<uint32_t> done;
+	// True while the advance_group() call that made it still reads it. Guarded by advance_group_mutex.
+	bool in_use = true;
+};
+
+// Helpers that start after the calling thread has taken every mixer find nothing left. Nothing waits
+// for them: their work stays alive until their group is done and its call has returned, which a
+// later call or a mixer's destructor checks. Mixers can be destroyed on any thread, hence the mutex.
+struct AnimationMixerPendingGroup {
+	WorkerThreadPool::GroupID id;
+	AnimationMixerGroupWork *work;
+};
+static BinaryMutex advance_group_mutex;
+static LocalVector<AnimationMixerPendingGroup> advance_group_pending;
+
+// Frees the groups whose helpers are done and whose call has returned. Never waits on a running helper.
+static void _advance_group_reap() {
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (!pool) {
+		return;
+	}
+	MutexLock lock(advance_group_mutex);
+	for (uint32_t i = 0; i < advance_group_pending.size();) {
+		AnimationMixerPendingGroup &pending = advance_group_pending[i];
+		if (!pending.work->in_use && pool->is_group_task_completed(pending.id)) {
+			pool->wait_for_group_task_completion(pending.id);
+			memdelete(pending.work);
+			advance_group_pending.remove_at_unordered(i);
+		} else {
+			i++;
+		}
+	}
+}
+
+void AnimationMixer::_advance_group_sample(void *p_userdata, uint32_t p_index) {
+	AnimationMixerGroupWork *work = static_cast<AnimationMixerGroupWork *>(p_userdata);
+	while (true) {
+		uint32_t i = work->next.postincrement();
+		if (i >= work->mixers.size()) {
+			return;
+		}
+		AnimationMixer *mixer = work->mixers[i];
+		double delta = work->deltas[i];
+		mixer->_blend_capture(delta);
+		mixer->_blend_calc_total_weight();
+		mixer->blend_pass = BLEND_PASS_SAMPLE;
+		mixer->blend_effects_skipped = false;
+		mixer->_blend_process(delta);
+		work->done.increment();
+	}
+}
+
+// Advances every mixer as advance() would, but samples their animations on worker threads as well as
+// the calling one. Everything that can reach other objects (the tree or player deciding what plays,
+// method, audio, animation and discrete value tracks, applying the result and the signals) still runs
+// on the calling thread, in order.
+void AnimationMixer::advance_group(const TypedArray<AnimationMixer> &p_mixers, const PackedFloat64Array &p_deltas) {
+	ERR_FAIL_COND_MSG(p_mixers.size() != p_deltas.size(), "advance_group() needs one delta per mixer.");
+
+	_advance_group_reap();
+
+	AnimationMixerGroupWork *work = memnew(AnimationMixerGroupWork);
+	for (int i = 0; i < p_mixers.size(); i++) {
+		// A fallback advance() below runs scripts, which may have freed a mixer further down the list.
+		AnimationMixer *mixer = Object::cast_to<AnimationMixer>(p_mixers[i].get_validated_object());
+		if (!mixer) {
+			continue;
+		}
+		double delta = p_deltas[i];
+		ERR_CONTINUE_MSG(mixer->in_advance_group, "advance_group() was given the same mixer twice.");
+		if (!mixer->_can_advance_in_group()) {
+			mixer->advance(delta);
+			continue;
+		}
+		mixer->_blend_init();
+		if (mixer->cache_valid && mixer->_blend_pre_process(delta, mixer->track_count, mixer->track_map)) {
+			mixer->in_advance_group = true;
+			work->mixers.push_back(mixer);
+			work->ids.push_back(mixer->get_instance_id());
+			work->deltas.push_back(delta);
+		} else {
+			mixer->clear_animation_instances();
+		}
+	}
+
+	// Drop mixers that a later fallback advance() freed before any helper can sample them.
+	for (uint32_t i = 0; i < work->mixers.size();) {
+		if (ObjectDB::get_instance(work->ids[i])) {
+			i++;
+		} else {
+			work->mixers.remove_at(i);
+			work->ids.remove_at(i);
+			work->deltas.remove_at(i);
+		}
+	}
+
+	const uint32_t count = work->mixers.size();
+	const int helpers = MIN((int)count / 2, WorkerThreadPool::get_singleton()->get_thread_count());
+	if (helpers > 0) {
+		WorkerThreadPool::GroupID id = WorkerThreadPool::get_singleton()->add_native_group_task(&AnimationMixer::_advance_group_sample, work, helpers, helpers, true);
+		MutexLock lock(advance_group_mutex);
+		advance_group_pending.push_back({ id, work });
+	}
+	_advance_group_sample(work, 0);
+	while (work->done.get() < count) {
+		std::this_thread::yield();
+	}
+
+	// Each step below can run scripts that free this mixer or any other, so look it up again before each.
+	for (uint32_t i = 0; i < count; i++) {
+		const ObjectID id = work->ids[i];
+		AnimationMixer *mixer = Object::cast_to<AnimationMixer>(ObjectDB::get_instance(id));
+		if (!mixer) {
+			continue;
+		}
+		if (mixer->blend_effects_skipped) {
+			mixer->blend_pass = BLEND_PASS_EFFECTS;
+			mixer->_blend_process(work->deltas[i]);
+			mixer = Object::cast_to<AnimationMixer>(ObjectDB::get_instance(id));
+			if (!mixer) {
+				continue;
+			}
+		}
+		mixer->blend_pass = BLEND_PASS_ALL;
+		mixer->in_advance_group = false;
+		mixer->clear_animation_instances();
+		mixer->_blend_apply();
+		mixer = Object::cast_to<AnimationMixer>(ObjectDB::get_instance(id));
+		if (!mixer) {
+			continue;
+		}
+		mixer->_blend_post_process();
+		mixer = Object::cast_to<AnimationMixer>(ObjectDB::get_instance(id));
+		if (!mixer) {
+			continue;
+		}
+		mixer->emit_signal(SNAME("mixer_applied"));
+	}
+
+	if (helpers == 0) {
+		memdelete(work);
+	} else {
+		{
+			MutexLock lock(advance_group_mutex);
+			work->in_use = false;
+		}
+		_advance_group_reap();
+	}
+}
+
 void AnimationMixer::clear_caches() {
 	_clear_caches();
 }
@@ -2494,6 +2667,7 @@ void AnimationMixer::_bind_methods() {
 	/* ---- Blending processor ---- */
 	ClassDB::bind_method(D_METHOD("clear_caches"), &AnimationMixer::clear_caches);
 	ClassDB::bind_method(D_METHOD("advance", "delta"), &AnimationMixer::advance);
+	ClassDB::bind_static_method("AnimationMixer", D_METHOD("advance_group", "mixers", "deltas"), &AnimationMixer::advance_group);
 	GDVIRTUAL_BIND(_post_process_key_value, "animation", "track", "value", "object_id", "object_sub_idx");
 
 	/* ---- Capture feature ---- */
@@ -2548,6 +2722,8 @@ AnimationMixer::AnimationMixer() {
 }
 
 AnimationMixer::~AnimationMixer() {
+	// The helpers only touch their own work, but the last mixer must not leave their group behind at exit.
+	_advance_group_reap();
 }
 
 void AnimatedValuesBackup::set_data(const AHashMap<Animation::TrackCacheID, AnimationMixer::TrackCache *, HashHasher> &p_data) {

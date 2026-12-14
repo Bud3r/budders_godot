@@ -432,9 +432,48 @@ void RenderingServerDefault::set_physics_interpolation_enabled(bool p_enabled) {
 
 /* EVENT QUEUING */
 
+void RenderingServerDefault::_record_sync(const char *p_function) {
+	if (!Thread::is_main_thread()) {
+		return;
+	}
+	SyncStat &stat = sync_stats[p_function];
+	stat.count++;
+	stat.usec += CommandQueueMT::last_sync_wait_usec;
+}
+
+void RenderingServerDefault::_print_sync_report() {
+	struct Entry {
+		const char *function;
+		SyncStat stat;
+		bool operator<(const Entry &p_other) const { return stat.usec > p_other.stat.usec; }
+	};
+	LocalVector<Entry> entries;
+	uint64_t total_usec = 0;
+	uint64_t total_count = 0;
+	for (const KeyValue<const char *, SyncStat> &E : sync_stats) {
+		entries.push_back({ E.key, E.value });
+		total_usec += E.value.usec;
+		total_count += E.value.count;
+	}
+	entries.sort();
+	const double frames = (double)sync_report_frames;
+	print_line(vformat("[rs-sync] %d frames: frame sync %.3f ms/frame, other syncs %.3f ms/frame (%.1f calls/frame)",
+			sync_report_frames, frame_sync_stat.usec / 1000.0 / frames, total_usec / 1000.0 / frames, total_count / frames));
+	for (uint32_t i = 0; i < MIN(entries.size(), 15u); i++) {
+		print_line(vformat("[rs-sync]   %s: %.2f calls/frame, %.3f ms/frame", String(entries[i].function), entries[i].stat.count / frames, entries[i].stat.usec / 1000.0 / frames));
+	}
+	sync_stats.clear();
+	frame_sync_stat = SyncStat();
+	sync_report_frames = 0;
+}
+
 void RenderingServerDefault::sync() {
 	if (create_thread) {
 		command_queue.sync();
+		if (unlikely(sync_report) && Thread::is_main_thread()) {
+			frame_sync_stat.count++;
+			frame_sync_stat.usec += CommandQueueMT::last_sync_wait_usec;
+		}
 	} else {
 		command_queue.flush_all(); // Flush all pending from other threads.
 	}
@@ -445,6 +484,9 @@ void RenderingServerDefault::draw(bool p_present, double frame_step) {
 	// Needs to be done before changes is reset to 0, to not force the editor to redraw.
 	RS::get_singleton()->emit_signal(SNAME("frame_pre_draw"));
 	changes = 0;
+	if (unlikely(sync_report) && ++sync_report_frames >= 600) {
+		_print_sync_report();
+	}
 	if (create_thread) {
 		command_queue.push(this, &RenderingServerDefault::_draw, p_present, frame_step);
 	} else {
@@ -469,6 +511,7 @@ RenderingServerDefault::RenderingServerDefault(bool p_create_thread) {
 	RenderingServer::init();
 
 	create_thread = p_create_thread;
+	sync_report = create_thread && OS::get_singleton()->get_environment("GODOT_RS_SYNC_REPORT") == "1";
 }
 
 RenderingServerDefault::~RenderingServerDefault() {

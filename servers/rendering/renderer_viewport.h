@@ -97,6 +97,9 @@ public:
 
 		uint64_t time_gpu_begin;
 		uint64_t time_gpu_end;
+		// Written by the render thread when a frame's timestamps arrive, read from any thread.
+		float measured_cpu_ms = 0.0;
+		float measured_gpu_ms = 0.0;
 
 		RID shadow_atlas;
 		int shadow_atlas_size = 2048;

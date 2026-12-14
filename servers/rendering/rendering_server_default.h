@@ -97,6 +97,19 @@ class RenderingServerDefault : public RenderingServer {
 
 	void _call_on_render_thread(const Callable &p_callable);
 
+	// Environment variable GODOT_RS_SYNC_REPORT=1: every 600 frames, print which calls made the main
+	// thread wait for the render thread.
+	struct SyncStat {
+		uint64_t count = 0;
+		uint64_t usec = 0;
+	};
+	static inline bool sync_report = false;
+	static inline HashMap<const char *, SyncStat> sync_stats;
+	static inline SyncStat frame_sync_stat;
+	static inline uint64_t sync_report_frames = 0;
+	static void _record_sync(const char *p_function);
+	static void _print_sync_report();
+
 public:
 	//if editor is redrawing when it shouldn't, enable this and put a breakpoint in _changes_changed()
 	//#define DEBUG_CHANGES
@@ -121,7 +134,10 @@ public:
 #ifdef DEBUG_SYNC
 #define SYNC_DEBUG print_line("sync on: " + String(__FUNCTION__));
 #else
-#define SYNC_DEBUG
+#define SYNC_DEBUG \
+	if (unlikely(sync_report)) { \
+		_record_sync(__FUNCTION__); \
+	}
 #endif
 
 #ifdef DEBUG_ENABLED
@@ -803,8 +819,9 @@ public:
 	FUNC2(viewport_set_debug_draw, RID, RSE::ViewportDebugDraw)
 
 	FUNC2(viewport_set_measure_render_time, RID, bool)
-	FUNC1RC(double, viewport_get_measured_render_time_cpu, RID)
-	FUNC1RC(double, viewport_get_measured_render_time_gpu, RID)
+	// The last measured frame, read without waiting for the render thread.
+	virtual double viewport_get_measured_render_time_cpu(RID p_viewport) const override { return RSG::viewport->viewport_get_measured_render_time_cpu(p_viewport); }
+	virtual double viewport_get_measured_render_time_gpu(RID p_viewport) const override { return RSG::viewport->viewport_get_measured_render_time_gpu(p_viewport); }
 	FUNC1RC(RID, viewport_find_from_screen_attachment, DisplayServerEnums::WindowID)
 
 	FUNC2(call_set_vsync_mode, DisplayServerEnums::VSyncMode, DisplayServerEnums::WindowID)

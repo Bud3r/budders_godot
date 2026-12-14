@@ -1579,14 +1579,14 @@ float RendererViewport::viewport_get_measured_render_time_cpu(RID p_viewport) co
 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL_V(viewport, 0);
 
-	return double(viewport->time_cpu_end - viewport->time_cpu_begin) / 1000.0;
+	return viewport->measured_cpu_ms;
 }
 
 float RendererViewport::viewport_get_measured_render_time_gpu(RID p_viewport) const {
 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL_V(viewport, 0);
 
-	return double((viewport->time_gpu_end - viewport->time_gpu_begin) / 1000) / 1000.0;
+	return viewport->measured_gpu_ms;
 }
 
 void RendererViewport::viewport_set_snap_2d_transforms_to_pixel(RID p_viewport, bool p_enabled) {
@@ -1713,6 +1713,8 @@ void RendererViewport::handle_timestamp(String p_timestamp, uint64_t p_cpu_time,
 	if (p_timestamp.begins_with("vp_end")) {
 		viewport->time_cpu_end = p_cpu_time;
 		viewport->time_gpu_end = p_gpu_time;
+		viewport->measured_cpu_ms = double(viewport->time_cpu_end - viewport->time_cpu_begin) / 1000.0;
+		viewport->measured_gpu_ms = double((viewport->time_gpu_end - viewport->time_gpu_begin) / 1000) / 1000.0;
 	}
 }
 

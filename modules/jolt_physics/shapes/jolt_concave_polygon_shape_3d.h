@@ -34,25 +34,48 @@
 
 #include "core/object/worker_thread_pool.h"
 
+#include <atomic>
+
 class JoltConcavePolygonShape3D final : public JoltShape3D {
 	AABB aabb;
 	PackedVector3Array faces;
 	bool back_face_collision = false;
 
 	// Building the mesh's bounding volume tree is ~1 ms per thousand triangles. A big mesh starts
-	// building in `set_data`, which usually runs on a resource loader thread, so the first body to
-	// use it doesn't stall the main thread on it.
+	// building in `set_data`, which for a scene's collision usually runs on a resource loader
+	// thread, so the first body to use it finds the work done.
+	//
+	// Nothing ever blocks on a task that hasn't started: whoever needs the shape first claims a
+	// queued build and does it inline, and the task then does nothing. Only a build already
+	// running is waited for, by spinning, since it depends on nothing else. The task owns its own
+	// copy of the faces, so the shape can change or go away without waiting for it.
 	static constexpr int PREBUILD_MIN_FACES = 1024;
 
+	struct Prebuild {
+		enum State : uint8_t {
+			QUEUED,
+			RUNNING,
+			DONE,
+			CLAIMED,
+		};
+
+		std::atomic<uint8_t> state = QUEUED;
+		SafeRefCount refs;
+		PackedVector3Array faces;
+		JPH::ShapeSettings::ShapeResult result;
+	};
+
 	mutable Mutex prebuild_mutex;
+	mutable Prebuild *prebuild = nullptr;
 	mutable WorkerThreadPool::TaskID prebuild_task = WorkerThreadPool::INVALID_TASK_ID;
-	mutable JPH::ShapeSettings::ShapeResult prebuild_result;
 
-	static void _prebuild(void *p_shape);
-	void _wait_for_prebuild() const;
+	static void _run_prebuild(void *p_prebuild);
+	static void _unref_prebuild(Prebuild *p_prebuild);
+	static void _release_task(WorkerThreadPool::TaskID p_task);
 
-	bool _faces_are_valid() const;
-	JPH::ShapeSettings::ShapeResult _create_mesh_shape() const;
+	JPH::ShapeSettings::ShapeResult _take_prebuild() const;
+
+	static JPH::ShapeSettings::ShapeResult _create_mesh_shape(const PackedVector3Array &p_faces);
 
 	virtual JPH::ShapeRefC _build() const override;
 

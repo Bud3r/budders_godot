@@ -32,16 +32,35 @@
 
 #include "jolt_shape_3d.h"
 
+#include "core/object/worker_thread_pool.h"
+
 class JoltConcavePolygonShape3D final : public JoltShape3D {
 	AABB aabb;
 	PackedVector3Array faces;
 	bool back_face_collision = false;
+
+	// Building the mesh's bounding volume tree is ~1 ms per thousand triangles. A big mesh starts
+	// building in `set_data`, which usually runs on a resource loader thread, so the first body to
+	// use it doesn't stall the main thread on it.
+	static constexpr int PREBUILD_MIN_FACES = 1024;
+
+	mutable Mutex prebuild_mutex;
+	mutable WorkerThreadPool::TaskID prebuild_task = WorkerThreadPool::INVALID_TASK_ID;
+	mutable JPH::ShapeSettings::ShapeResult prebuild_result;
+
+	static void _prebuild(void *p_shape);
+	void _wait_for_prebuild() const;
+
+	bool _faces_are_valid() const;
+	JPH::ShapeSettings::ShapeResult _create_mesh_shape() const;
 
 	virtual JPH::ShapeRefC _build() const override;
 
 	AABB _calculate_aabb() const;
 
 public:
+	virtual ~JoltConcavePolygonShape3D() override;
+
 	virtual ShapeType get_type() const override { return ShapeType::SHAPE_CONCAVE_POLYGON; }
 	virtual bool is_convex() const override { return false; }
 	virtual bool has_back_face_collision() const override { return back_face_collision; }

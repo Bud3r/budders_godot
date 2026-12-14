@@ -35,17 +35,17 @@
 
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 
-JPH::ShapeRefC JoltConcavePolygonShape3D::_build() const {
+JoltConcavePolygonShape3D::~JoltConcavePolygonShape3D() {
+	_wait_for_prebuild();
+}
+
+bool JoltConcavePolygonShape3D::_faces_are_valid() const {
+	return faces.size() >= 3 && faces.size() % 3 == 0;
+}
+
+JPH::ShapeSettings::ShapeResult JoltConcavePolygonShape3D::_create_mesh_shape() const {
 	const int vertex_count = (int)faces.size();
 	const int face_count = vertex_count / 3;
-	const int excess_vertex_count = vertex_count % 3;
-
-	if (unlikely(vertex_count == 0)) {
-		return nullptr;
-	}
-
-	ERR_FAIL_COND_V_MSG(vertex_count < 3, nullptr, vformat("Failed to build Jolt Physics concave polygon shape with %s. It must have a vertex count of at least 3. This shape belongs to %s.", to_string(), _owners_to_string()));
-	ERR_FAIL_COND_V_MSG(excess_vertex_count != 0, nullptr, vformat("Failed to build Jolt Physics concave polygon shape with %s. It must have a vertex count that is divisible by 3. This shape belongs to %s.", to_string(), _owners_to_string()));
 
 	JPH::TriangleList jolt_faces;
 	jolt_faces.reserve((size_t)face_count);
@@ -72,7 +72,50 @@ JPH::ShapeRefC JoltConcavePolygonShape3D::_build() const {
 	shape_settings.mActiveEdgeCosThresholdAngle = JoltProjectSettings::active_edge_threshold_cos;
 	shape_settings.mPerTriangleUserData = JoltProjectSettings::enable_ray_cast_face_index;
 
-	const JPH::ShapeSettings::ShapeResult shape_result = shape_settings.Create();
+	return shape_settings.Create();
+}
+
+void JoltConcavePolygonShape3D::_prebuild(void *p_shape) {
+	JoltConcavePolygonShape3D *shape = static_cast<JoltConcavePolygonShape3D *>(p_shape);
+	shape->prebuild_result = shape->_create_mesh_shape();
+}
+
+void JoltConcavePolygonShape3D::_wait_for_prebuild() const {
+	MutexLock lock(prebuild_mutex);
+
+	if (prebuild_task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(prebuild_task);
+		prebuild_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+}
+
+JPH::ShapeRefC JoltConcavePolygonShape3D::_build() const {
+	const int vertex_count = (int)faces.size();
+
+	if (unlikely(vertex_count == 0)) {
+		return nullptr;
+	}
+
+	ERR_FAIL_COND_V_MSG(vertex_count < 3, nullptr, vformat("Failed to build Jolt Physics concave polygon shape with %s. It must have a vertex count of at least 3. This shape belongs to %s.", to_string(), _owners_to_string()));
+	ERR_FAIL_COND_V_MSG(vertex_count % 3 != 0, nullptr, vformat("Failed to build Jolt Physics concave polygon shape with %s. It must have a vertex count that is divisible by 3. This shape belongs to %s.", to_string(), _owners_to_string()));
+
+	JPH::ShapeSettings::ShapeResult shape_result;
+	{
+		MutexLock lock(prebuild_mutex);
+
+		if (prebuild_task != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(prebuild_task);
+			prebuild_task = WorkerThreadPool::INVALID_TASK_ID;
+		}
+
+		shape_result = prebuild_result;
+		prebuild_result = JPH::ShapeSettings::ShapeResult();
+	}
+
+	if (!shape_result.IsValid() && !shape_result.HasError()) {
+		shape_result = _create_mesh_shape();
+	}
+
 	ERR_FAIL_COND_V_MSG(shape_result.HasError(), nullptr, vformat("Failed to build Jolt Physics concave polygon shape with %s. It returned the following error: '%s'. This shape belongs to %s.", to_string(), to_godot(shape_result.GetError()), _owners_to_string()));
 
 	return shape_result.Get();
@@ -112,12 +155,23 @@ void JoltConcavePolygonShape3D::set_data(const Variant &p_data) {
 	const Variant maybe_back_face_collision = data.get("backface_collision", Variant());
 	ERR_FAIL_COND(maybe_back_face_collision.get_type() != Variant::BOOL);
 
+	_wait_for_prebuild();
+	{
+		MutexLock lock(prebuild_mutex);
+		prebuild_result = JPH::ShapeSettings::ShapeResult();
+	}
+
 	faces = maybe_faces;
 	back_face_collision = maybe_back_face_collision;
 
 	aabb = _calculate_aabb();
 
 	destroy();
+
+	if (_faces_are_valid() && faces.size() / 3 >= PREBUILD_MIN_FACES) {
+		MutexLock lock(prebuild_mutex);
+		prebuild_task = WorkerThreadPool::get_singleton()->add_native_task(&JoltConcavePolygonShape3D::_prebuild, this, false, SNAME("JoltConcavePolygonShape3D prebuild"));
+	}
 }
 
 String JoltConcavePolygonShape3D::to_string() const {

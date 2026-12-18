@@ -1196,17 +1196,24 @@ namespace Godot.Bridge
 
                 godotsharp_property_info* interopProperties;
 
+                // Class names go over by pointer, so they're copied out of the StringNames, which the GC can move.
+                godot_string_name* interopClassNames;
+
                 if (useStack)
                 {
                     // Weird limitation, hence the need for aux:
                     // "In the case of pointer types, you can use a stackalloc expression only in a local variable declaration to initialize the variable."
                     var aux = stackalloc godotsharp_property_info[StackMaxLength];
                     interopProperties = aux;
+                    var auxClassNames = stackalloc godot_string_name[StackMaxLength];
+                    interopClassNames = auxClassNames;
                 }
                 else
                 {
                     interopProperties = ((godotsharp_property_info*)NativeMemory.Alloc(
                         (nuint)length, (nuint)sizeof(godotsharp_property_info)))!;
+                    interopClassNames = ((godot_string_name*)NativeMemory.Alloc(
+                        (nuint)length, (nuint)sizeof(godot_string_name)))!;
                 }
 
                 try
@@ -1215,6 +1222,13 @@ namespace Godot.Bridge
                     {
                         var property = properties[i];
 
+                        godot_string_name* className = null;
+                        if (property.ClassName is not null)
+                        {
+                            interopClassNames[i] = (godot_string_name)property.ClassName.NativeValue; // Not owned
+                            className = &interopClassNames[i];
+                        }
+
                         godotsharp_property_info interopProperty = new()
                         {
                             Type = (int)property.Type,
@@ -1222,9 +1236,7 @@ namespace Godot.Bridge
                             Hint = (int)property.Hint,
                             HintString = Marshaling.ConvertStringToNative(property.HintString),
                             Usage = (int)property.Usage,
-                            ClassName = property.ClassName is not null
-                                ? property.ClassName.NativeValue.DangerousSelfRef.GetUnsafeAddress() // Not owned
-                                : null,
+                            ClassName = className,
                             Exported = property.Exported.ToGodotBool(),
                         };
 
@@ -1246,7 +1258,10 @@ namespace Godot.Bridge
                         interopProperties[i].Dispose();
 
                     if (!useStack)
+                    {
                         NativeMemory.Free(interopProperties);
+                        NativeMemory.Free(interopClassNames);
+                    }
                 }
             }
             catch (Exception e)

@@ -42,7 +42,7 @@ namespace Godot
     /// new NodePath("/root/MyAutoload"); // If you have an autoloaded node or scene.
     /// </code>
     /// </example>
-    public sealed class NodePath : IDisposable, IEquatable<NodePath?>
+    public sealed class NodePath : IDisposable, IFinalizedNativeValue, IEquatable<NodePath?>
     {
         internal godot_node_path.movable NativeValue;
 
@@ -50,8 +50,10 @@ namespace Godot
 
         ~NodePath()
         {
-            Dispose(false);
+            FinalizedNativeValues.ReleaseLater(this);
         }
+
+        void IFinalizedNativeValue.Release() => Dispose(false);
 
         /// <summary>
         /// Disposes of this <see cref="NodePath"/>.

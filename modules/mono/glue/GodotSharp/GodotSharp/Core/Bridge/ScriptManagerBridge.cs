@@ -80,6 +80,7 @@ namespace Godot.Bridge
             try
             {
                 Dispatcher.DefaultGodotTaskScheduler?.Activate();
+                FinalizedNativeValues.OnFrame();
             }
             catch (Exception e)
             {

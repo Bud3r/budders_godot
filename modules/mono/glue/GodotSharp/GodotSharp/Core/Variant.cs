@@ -15,7 +15,7 @@ public partial struct Variant : IDisposable
     private object? _obj;
     private Disposer? _disposer;
 
-    private sealed class Disposer : IDisposable
+    private sealed class Disposer : IDisposable, IFinalizedNativeValue
     {
         private godot_variant.movable _native;
 
@@ -29,8 +29,10 @@ public partial struct Variant : IDisposable
 
         ~Disposer()
         {
-            Dispose(false);
+            FinalizedNativeValues.ReleaseLater(this);
         }
+
+        void IFinalizedNativeValue.Release() => Dispose(false);
 
         public void Dispose()
         {

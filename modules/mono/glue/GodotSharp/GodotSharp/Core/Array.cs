@@ -26,7 +26,8 @@ namespace Godot.Collections
         IList<Variant>,
         IReadOnlyList<Variant>,
         ICollection,
-        IDisposable
+        IDisposable,
+        IFinalizedNativeValue
     {
         internal godot_array.movable NativeValue;
 
@@ -186,8 +187,10 @@ namespace Godot.Collections
 
         ~Array()
         {
-            Dispose(false);
+            FinalizedNativeValues.ReleaseLater(this);
         }
+
+        void IFinalizedNativeValue.Release() => Dispose(false);
 
         /// <summary>
         /// Disposes of this <see cref="Array"/>.

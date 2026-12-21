@@ -20,7 +20,8 @@ namespace Godot.Collections
     public sealed class Dictionary :
         IDictionary<Variant, Variant>,
         IReadOnlyDictionary<Variant, Variant>,
-        IDisposable
+        IDisposable,
+        IFinalizedNativeValue
     {
         internal godot_dictionary.movable NativeValue;
 
@@ -49,8 +50,10 @@ namespace Godot.Collections
 
         ~Dictionary()
         {
-            Dispose(false);
+            FinalizedNativeValues.ReleaseLater(this);
         }
+
+        void IFinalizedNativeValue.Release() => Dispose(false);
 
         /// <summary>
         /// Disposes of this <see cref="Dictionary"/>.

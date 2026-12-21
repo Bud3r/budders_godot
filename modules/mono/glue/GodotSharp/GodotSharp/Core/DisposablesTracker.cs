@@ -55,6 +55,8 @@ namespace Godot
                     self.Dispose();
             }
 
+            FinalizedNativeValues.ReleaseAll();
+
             if (isStdoutVerbose)
                 GD.Print("Unloading: Finished disposing tracked instances.");
         }

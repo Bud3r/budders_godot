@@ -78,7 +78,8 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 		p_task->pool_thread_index = pool_thread_index;
 		prev_task = curr_thread.current_task;
 		curr_thread.current_task = p_task;
-		curr_thread.has_pump_task = p_task->is_pump_task;
+		// Tasks nested in a pump task must not clear this: the thread still hosts it.
+		curr_thread.has_pump_task = curr_thread.has_pump_task || p_task->is_pump_task;
 		if (p_task->pending_notify_yield_over) {
 			curr_thread.yield_is_over = true;
 		}
@@ -150,6 +151,9 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 		task_mutex.lock();
 		p_task->completed = true;
 		p_task->pool_thread_index = -1;
+		if (p_task->is_pump_task) {
+			curr_thread.has_pump_task = false;
+		}
 		if (p_task->waiting_user) {
 			p_task->done_semaphore.post(p_task->waiting_user);
 		}
@@ -317,6 +321,9 @@ void WorkerThreadPool::_notify_threads(const ThreadData *p_current_thread_data, 
 
 		if (th.signaled) {
 			continue;
+		}
+		if (th.awaited_task == ThreadData::YIELDING && th.has_pump_task) {
+			continue; // Idle pump threads don't take tasks (see _wait_collaboratively()).
 		}
 		if (th.awaited_task) {
 			if (likely(&th != p_current_thread_data)) {
@@ -486,6 +493,32 @@ void WorkerThreadPool::_unlock_unlockable_mutexes() {
 }
 
 void WorkerThreadPool::_wait_collaboratively(ThreadData *p_caller_pool_thread, Task *p_task) {
+	// Other threads block until a pump thread runs their commands (e.g., RenderingServer calls with a return value).
+	// If it picked up a task that depends on one of those threads, such as a resource load awaiting another load,
+	// neither would ever finish. So, an idle pump thread takes nothing, and one awaiting a task takes only that
+	// one or high priority ones, which don't await loads.
+	const auto take_task_for_pump_thread = [&]() -> Task * {
+		if (p_task == ThreadData::YIELDING) {
+			return nullptr;
+		}
+		for (SelfList<Task> *E = task_queue.first(); E; E = E->next()) {
+			Task *task = E->self();
+			if (task == p_task || (!task->low_priority && !task->is_pump_task)) {
+				task_queue.remove(E);
+				return task;
+			}
+		}
+		// The slots for low priority tasks may all be held by threads blocked on this one.
+		for (SelfList<Task> *E = low_priority_task_queue.first(); E; E = E->next()) {
+			if (E->self() == p_task) {
+				low_priority_task_queue.remove(E);
+				low_priority_threads_used++;
+				return p_task;
+			}
+		}
+		return nullptr;
+	};
+
 	// Keep processing tasks until the condition to stop waiting is met.
 
 	while (true) {
@@ -536,9 +569,15 @@ void WorkerThreadPool::_wait_collaboratively(ThreadData *p_caller_pool_thread, T
 				}
 			}
 
-			if (p_caller_pool_thread->pool->task_queue.first()) {
+			if (p_caller_pool_thread->has_pump_task) {
+				task_to_process = take_task_for_pump_thread();
+				if (!task_to_process && was_signaled && task_queue.first()) {
+					// The notification may have been meant for a task left in the queue.
+					_notify_threads(p_caller_pool_thread, 1, 0);
+				}
+			} else if (task_queue.first()) {
 				task_to_process = task_queue.first()->self();
-				if ((p_task == ThreadData::YIELDING || p_caller_pool_thread->has_pump_task == true) && task_to_process->is_pump_task) {
+				if (p_task == ThreadData::YIELDING && task_to_process->is_pump_task) {
 					task_to_process = nullptr;
 					_notify_threads(p_caller_pool_thread, 1, 0);
 				} else {

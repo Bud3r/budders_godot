@@ -222,6 +222,36 @@ void ResourceFormatLoader::_bind_methods() {
 	GDVIRTUAL_BIND(_load, "path", "original_path", "use_sub_threads", "cache_mode");
 }
 
+// Resource::changed connections that load threads hand over to the main thread, waiting until they are made.
+// Besides being flushed through the message queue, the main thread makes them while it awaits a load itself.
+// Otherwise, it could be awaiting one of the threads that are waiting for it.
+struct MainThreadConnections {
+	struct Connection {
+		Resource *source = nullptr;
+		Callable callable;
+		uint32_t flags = 0;
+	};
+	LocalVector<Connection> connections;
+	CoreBind::Semaphore done;
+};
+
+static BinaryMutex main_thread_connections_mutex;
+static LocalVector<MainThreadConnections *> main_thread_connections;
+
+static void _make_main_thread_connections() {
+	LocalVector<MainThreadConnections *> to_make;
+	{
+		MutexLock lock(main_thread_connections_mutex);
+		SWAP(to_make, main_thread_connections);
+	}
+	for (MainThreadConnections *batch : to_make) {
+		for (const MainThreadConnections::Connection &c : batch->connections) {
+			c.source->connect_changed(c.callable, c.flags);
+		}
+		batch->done.post(); // The batch is gone from here on.
+	}
+}
+
 // This should be robust enough to be called redundantly without issues.
 void ResourceLoader::LoadToken::clear() {
 	WorkerThreadPool::TaskID task_to_await = 0;
@@ -489,6 +519,9 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 				// This is not the most optimal thing to do, but it is safe. Either the
 				// dependency will complete soon, or will block soon when we can safely
 				// yield.
+				if (Thread::is_main_thread()) {
+					_make_main_thread_connections();
+				}
 				OS::get_singleton()->delay_usec(1000);
 			}
 		} while (wait && status == THREAD_LOAD_IN_PROGRESS && !cleaning_tasks);
@@ -1133,15 +1166,25 @@ Ref<Resource> ResourceLoader::_load_complete_inner(LoadToken &p_load_token, Erro
 			} else {
 				// On non-main threads, we have to queue and call it done when processed.
 				if (!load_task_ptr->resource_changed_connections.is_empty()) {
-					for (const ThreadLoadTask::ResourceChangedConnection &rcc : load_task_ptr->resource_changed_connections) {
-						if (rcc.callable.is_valid()) {
-							MessageQueue::get_main_singleton()->push_callable(callable_mp(rcc.source, &Resource::connect_changed).bind(rcc.callable, rcc.flags));
+					if (import_thread) { // Main thread is blocked by initial resource reimport, do not wait.
+						for (const ThreadLoadTask::ResourceChangedConnection &rcc : load_task_ptr->resource_changed_connections) {
+							if (rcc.callable.is_valid()) {
+								MessageQueue::get_main_singleton()->push_callable(callable_mp(rcc.source, &Resource::connect_changed).bind(rcc.callable, rcc.flags));
+							}
 						}
-					}
-					if (!import_thread) { // Main thread is blocked by initial resource reimport, do not wait.
-						CoreBind::Semaphore done;
-						MessageQueue::get_main_singleton()->push_callable(callable_mp(&done, &CoreBind::Semaphore::post).bind(1));
-						done.wait();
+					} else {
+						MainThreadConnections batch;
+						for (const ThreadLoadTask::ResourceChangedConnection &rcc : load_task_ptr->resource_changed_connections) {
+							if (rcc.callable.is_valid()) {
+								batch.connections.push_back({ rcc.source, rcc.callable, rcc.flags });
+							}
+						}
+						{
+							MutexLock lock(main_thread_connections_mutex);
+							main_thread_connections.push_back(&batch);
+						}
+						MessageQueue::get_main_singleton()->push_callable(callable_mp_static(&_make_main_thread_connections));
+						batch.done.wait();
 					}
 				}
 			}

@@ -590,8 +590,23 @@ bool Area3D::overlaps_body(RequiredParam<Node> p_body) const {
 	return E->value.in_tree;
 }
 
-void Area3D::set_audio_bus_override(bool p_override) {
+SafeNumeric<uint32_t> Area3D::audio_area_count;
+
+void Area3D::_set_audio_flags(bool p_override, bool p_reverb) {
+	const bool before = audio_bus_override || use_reverb_bus;
 	audio_bus_override = p_override;
+	use_reverb_bus = p_reverb;
+	const bool after = audio_bus_override || use_reverb_bus;
+
+	if (after && !before) {
+		audio_area_count.increment();
+	} else if (before && !after) {
+		audio_area_count.decrement();
+	}
+}
+
+void Area3D::set_audio_bus_override(bool p_override) {
+	_set_audio_flags(p_override, use_reverb_bus);
 }
 
 bool Area3D::is_overriding_audio_bus() const {
@@ -612,7 +627,7 @@ StringName Area3D::get_audio_bus_name() const {
 }
 
 void Area3D::set_use_reverb_bus(bool p_enable) {
-	use_reverb_bus = p_enable;
+	_set_audio_flags(audio_bus_override, p_enable);
 }
 
 bool Area3D::is_using_reverb_bus() const {
@@ -816,4 +831,5 @@ Area3D::Area3D() :
 }
 
 Area3D::~Area3D() {
+	_set_audio_flags(false, false);
 }

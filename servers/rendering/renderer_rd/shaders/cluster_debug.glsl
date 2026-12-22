@@ -85,7 +85,7 @@ void main() {
 	} else {
 		depth = 2.0 * params.z_near * params.z_far / (params.z_far + params.z_near - depth * (params.z_far - params.z_near));
 	}
-	depth /= params.z_far;
+	depth /= min(params.z_far, 512.0); // CLUSTER_MAX_DEPTH.
 
 	uint slice = uint(clamp(floor(depth * 32.0), 0.0, 31.0));
 	uint slice_minmax = cluster_data.data[offset + params.max_cluster_element_count_div_32 + slice];

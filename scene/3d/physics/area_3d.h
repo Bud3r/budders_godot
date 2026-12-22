@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/templates/safe_refcount.h"
 #include "core/templates/vset.h"
 #include "scene/3d/physics/collision_object_3d.h"
 
@@ -132,6 +133,8 @@ private:
 	HashMap<ObjectID, AreaState> area_map;
 	void _clear_monitoring();
 
+	static SafeNumeric<uint32_t> audio_area_count; // Areas with audio_bus_override or use_reverb_bus.
+	void _set_audio_flags(bool p_override, bool p_reverb);
 	bool audio_bus_override = false;
 	StringName audio_bus;
 
@@ -215,6 +218,8 @@ public:
 
 	void set_use_reverb_bus(bool p_enable);
 	bool is_using_reverb_bus() const;
+
+	static bool any_affects_audio() { return audio_area_count.get() > 0; }
 
 	void set_reverb_bus_name(const StringName &p_audio_bus);
 	StringName get_reverb_bus_name() const;

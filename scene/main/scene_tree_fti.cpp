@@ -37,6 +37,7 @@
 #include "core/math/transform_interpolator.h"
 #include "core/os/os.h"
 #include "scene/3d/visual_instance_3d.h"
+#include "servers/rendering/rendering_server.h"
 
 #ifdef GODOT_SCENE_TREE_FTI_VERIFY
 #include "scene/main/scene_tree_fti_tests.h"
@@ -665,6 +666,8 @@ void SceneTreeFTI::frame_update(Node *p_root, bool p_frame_start) {
 		} break;
 	}
 
+	data.batching_instances = true;
+
 #ifdef GODOT_SCENE_TREE_FTI_VERIFY
 	_tests->frame_update(p_root, half_frame, interpolation_fraction);
 #else
@@ -733,6 +736,13 @@ void SceneTreeFTI::frame_update(Node *p_root, bool p_frame_start) {
 	}
 
 #endif //  not GODOT_SCENE_TREE_FTI_VERIFY
+
+	data.batching_instances = false;
+	if (!data.instance_batch.is_empty()) {
+		RS::get_singleton()->instances_set_transforms(Vector<RID>(data.instance_batch), Vector<Transform3D>(data.instance_batch_xforms));
+		data.instance_batch.clear();
+		data.instance_batch_xforms.clear();
+	}
 
 	// In theory we could clear the `force_update` flags from the nodes in the traversal.
 	// The problem is that hidden nodes are not recursed into, therefore the flags would

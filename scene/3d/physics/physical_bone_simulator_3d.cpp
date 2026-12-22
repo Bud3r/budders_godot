@@ -55,8 +55,20 @@ void PhysicalBoneSimulator3D::_skeleton_changed(Skeleton3D *p_old, Skeleton3D *p
 	_bone_list_changed();
 }
 
+void PhysicalBoneSimulator3D::_physical_bone_count_changed() {
+	physical_bone_count = 0;
+	for (const SimulatedBone &bone : bones) {
+		physical_bone_count += bone.physical_bone ? 1 : 0;
+	}
+	Skeleton3D *skeleton = get_skeleton();
+	if (skeleton) {
+		skeleton->_make_modifiers_dirty();
+	}
+}
+
 void PhysicalBoneSimulator3D::_bone_list_changed() {
 	bones.clear();
+	_physical_bone_count_changed();
 	Skeleton3D *skeleton = get_skeleton();
 	if (!skeleton) {
 		return;
@@ -80,6 +92,10 @@ void PhysicalBoneSimulator3D::_pose_updated() {
 	if (skeleton->get_bone_count() != (int)bones.size()) {
 		// NOTE: this is re-entrant and will call _pose_updated again.
 		_bone_list_changed();
+#ifndef DISABLE_DEPRECATED
+	} else if (is_compat && !has_physical_bones()) {
+		return; // Read again when a simulation starts.
+#endif // DISABLE_DEPRECATED
 	} else {
 		for (int i = 0; i < skeleton->get_bone_count(); i++) {
 			_bone_pose_updated(skeleton, i);
@@ -144,6 +160,7 @@ void PhysicalBoneSimulator3D::bind_physical_bone_to_bone(int p_bone, PhysicalBon
 	ERR_FAIL_COND(bones[p_bone].physical_bone);
 	ERR_FAIL_NULL(p_physical_bone);
 	bones[p_bone].physical_bone = p_physical_bone;
+	_physical_bone_count_changed();
 
 	_rebuild_physical_bones_cache();
 }
@@ -152,6 +169,7 @@ void PhysicalBoneSimulator3D::unbind_physical_bone_from_bone(int p_bone) {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX(p_bone, bone_size);
 	bones[p_bone].physical_bone = nullptr;
+	_physical_bone_count_changed();
 
 	_rebuild_physical_bones_cache();
 }

@@ -1229,6 +1229,12 @@ void Skeleton3D::_find_modifiers() {
 	modifiers.clear();
 	for (int i = 0; i < get_child_count(); i++) {
 		SkeletonModifier3D *c = Object::cast_to<SkeletonModifier3D>(get_child(i));
+#if !defined(DISABLE_DEPRECATED) && !defined(PHYSICS_3D_DISABLED)
+		// Every skeleton has this one. Without physical bones it does nothing, but any modifier makes the skeleton redo its pose every frame.
+		if (c && c == simulator && !static_cast<PhysicalBoneSimulator3D *>(c)->has_physical_bones()) {
+			continue;
+		}
+#endif // _DISABLE_DEPRECATED && PHYSICS_3D_DISABLED
 		if (c) {
 			modifiers.push_back(c->get_instance_id());
 		}

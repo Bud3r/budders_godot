@@ -57,6 +57,8 @@ class PhysicalBoneSimulator3D : public SkeletonModifier3D {
 	};
 
 	LocalVector<SimulatedBone> bones;
+	int physical_bone_count = 0;
+	void _physical_bone_count_changed();
 
 	/// This is a slow API, so it's cached
 	PhysicalBone3D *_get_physical_bone_parent(int p_bone);
@@ -81,6 +83,7 @@ public:
 	bool is_compat = false;
 #endif // _DISABLE_DEPRECATED
 	bool is_simulating_physics() const;
+	bool has_physical_bones() const { return physical_bone_count > 0; }
 
 	int find_bone(const String &p_name) const;
 	String get_bone_name(int p_bone) const;

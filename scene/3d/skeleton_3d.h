@@ -200,6 +200,7 @@ private:
 	void _process_changed();
 	void _make_modifiers_dirty();
 	bool modifier_updating = false; // Is modifier updating now?
+	friend class PhysicalBoneSimulator3D; // Tells when it gets or loses its physical bones.
 
 	// Global bone pose calculation.
 	mutable LocalVector<int> nested_set_offset_to_bone_index; // Map from Bone::nested_set_offset to bone index.

@@ -2056,6 +2056,34 @@ bool CSharpInstance::refcount_decremented() {
 	return ref_dying;
 }
 
+bool CSharpInstance::hold_for_reference() {
+	if (!base_ref_counted) {
+		return true;
+	}
+
+	MutexLock lock(CSharpLanguage::get_singleton()->script_gchandle_release_mutex);
+
+	if (gchandle.is_released()) {
+		return false;
+	}
+	if (!gchandle.is_weak()) {
+		return true;
+	}
+
+	// Same swap as refcount_incremented(), done before the reference is taken: once the handle is strong
+	// the managed side can't be collected, and refcount_decremented() makes it weak again.
+	GCHandleIntPtr old_gchandle = gchandle.get_intptr();
+	gchandle.handle = { nullptr }; // No longer owns the handle (released by swap function)
+
+	GCHandleIntPtr new_gchandle = { nullptr };
+	if (!GDMonoCache::managed_callbacks.ScriptManagerBridge_SwapGCHandleForType(old_gchandle, &new_gchandle, false)) {
+		return false;
+	}
+
+	gchandle = MonoGCHandleData(new_gchandle, gdmono::GCHandleType::STRONG_HANDLE);
+	return true;
+}
+
 const Variant CSharpInstance::get_rpc_config() const {
 	return script->get_rpc_config();
 }

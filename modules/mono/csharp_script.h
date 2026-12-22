@@ -472,6 +472,7 @@ public:
 
 	void refcount_incremented() override;
 	bool refcount_decremented() override;
+	bool hold_for_reference() override;
 
 	const Variant get_rpc_config() const override;
 

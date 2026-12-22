@@ -855,6 +855,13 @@ Ref<Resource> ResourceCache::get_ref(const String &p_path) {
 		MutexLock mutex_lock(lock);
 		Resource **res = resources.getptr(p_path);
 
+		if (res && (*res)->get_script_instance() && !(*res)->get_script_instance()->hold_for_reference()) {
+			// Only its collected script side still references this resource. It is about to be deleted,
+			// or to lose the values stored in the script, so load it again instead.
+			resources.erase(p_path);
+			return ref;
+		}
+
 		if (res) {
 			ref = Ref<Resource>(*res);
 		}
@@ -876,6 +883,11 @@ void ResourceCache::get_cached_resources(List<Ref<Resource>> *p_resources) {
 	LocalVector<String> to_remove;
 
 	for (KeyValue<String, Resource *> &E : resources) {
+		if (E.value->get_script_instance() && !E.value->get_script_instance()->hold_for_reference()) {
+			to_remove.push_back(E.key);
+			continue;
+		}
+
 		Ref<Resource> ref = Ref<Resource>(E.value);
 
 		if (ref.is_null()) {

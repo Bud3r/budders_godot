@@ -87,6 +87,10 @@ public:
 
 	virtual bool is_placeholder() const { return false; }
 
+	// Called right before a cached owner is referenced again. Returns false if the language already
+	// dropped its side of the owner (e.g. garbage collected it), so the owner must not be handed out.
+	virtual bool hold_for_reference() { return true; }
+
 	virtual void property_set_fallback(const StringName &p_name, const Variant &p_value, bool *r_valid);
 	virtual Variant property_get_fallback(const StringName &p_name, bool *r_valid);
 

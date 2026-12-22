@@ -309,7 +309,7 @@ void AudioStreamPlayer3D::_notification(int p_what) {
 #ifndef PHYSICS_3D_DISABLED
 // Interacts with PhysicsServer3D, so can only be called during _physics_process
 Area3D *AudioStreamPlayer3D::_get_overriding_area() {
-	if (area_mask == 0) {
+	if (area_mask == 0 || !Area3D::any_affects_audio()) {
 		return nullptr;
 	}
 

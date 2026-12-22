@@ -44,6 +44,12 @@
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/server_wrap_mt_common.h"
 
+// Outside the class: GCC and Clang can't use its default values in a static member otherwise.
+struct RenderingServerSyncStat {
+	uint64_t count = 0;
+	uint64_t usec = 0;
+};
+
 class RenderingServerDefault : public RenderingServer {
 	GDSOFTCLASS(RenderingServerDefault, RenderingServer);
 
@@ -103,10 +109,7 @@ class RenderingServerDefault : public RenderingServer {
 
 	// Environment variable GODOT_RS_SYNC_REPORT=1: every 600 frames, print which calls made the main
 	// thread wait for the render thread.
-	struct SyncStat {
-		uint64_t count = 0;
-		uint64_t usec = 0;
-	};
+	using SyncStat = RenderingServerSyncStat;
 	static inline bool sync_report = false;
 	static inline HashMap<const char *, SyncStat> sync_stats;
 	static inline SyncStat frame_sync_stat;

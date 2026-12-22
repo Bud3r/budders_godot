@@ -138,7 +138,8 @@ class CommandQueueMT {
 	_FORCE_INLINE_ void _push_internal(MutexLock<BinaryMutex> &p_lock, Args &&...p_args) {
 		create_command<T>(std::forward<Args>(p_args)...);
 
-		if (pump_task_id != WorkerThreadPool::INVALID_TASK_ID) {
+		// A flush under way reads this command too before it ends, so only an idle pump needs waking.
+		if (pump_task_id != WorkerThreadPool::INVALID_TASK_ID && flush_read_ptr == 0) {
 			WorkerThreadPool::get_singleton()->notify_yield_over(pump_task_id);
 		}
 

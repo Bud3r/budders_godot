@@ -180,6 +180,7 @@ private:
 	Transform3D view_xform;
 	Projection adjusted_projection;
 	Projection projection;
+	static constexpr float CLUSTER_MAX_DEPTH = 512.0; // Same as in cluster_data_inc.glsl.
 	float z_far = 0;
 	float z_near = 0;
 	bool camera_orthogonal = false;

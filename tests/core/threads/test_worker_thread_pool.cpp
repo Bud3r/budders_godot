@@ -173,4 +173,67 @@ TEST_CASE("[WorkerThreadPool] Run a yielding daemon as the only hope for other t
 	CHECK_MESSAGE(all_needed_yield, "All legit tasks should have needed the daemon yielding to run.");
 }
 
+static SafeFlag nested_started;
+static SafeFlag nested_may_yield;
+static void static_yielding_task(void *p_arg) {
+	counter[0].increment();
+	WorkerThreadPool::get_singleton()->yield();
+	counter[1].increment();
+}
+static void static_counted_busy_task(void *p_arg) {
+	counter[2].increment();
+	static_busy_task(p_arg);
+}
+static void static_nested_yielding_task(void *p_arg) {
+	nested_started.set();
+	while (!nested_may_yield.is_set()) {
+		OS::get_singleton()->delay_usec(1);
+	}
+	WorkerThreadPool::get_singleton()->yield();
+}
+
+TEST_CASE("[WorkerThreadPool] A task yielding inside another yielding task leaves it its notification") {
+	exit.clear();
+	nested_started.clear();
+	nested_may_yield.clear();
+	counter.clear();
+	counter.resize(3);
+
+	// Keep all the other threads busy, so the yielding one has to run the nested task.
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	LocalVector<WorkerThreadPool::TaskID> busy;
+	for (int i = 0; i < pool->get_thread_count() - 1; i++) {
+		busy.push_back(pool->add_native_task(static_counted_busy_task, nullptr, true));
+	}
+	while (counter[2].get() < (int)busy.size()) {
+		OS::get_singleton()->delay_usec(1);
+	}
+
+	WorkerThreadPool::TaskID outer = pool->add_native_task(static_yielding_task, nullptr, true);
+	while (counter[0].get() == 0) {
+		OS::get_singleton()->delay_usec(1);
+	}
+	WorkerThreadPool::TaskID nested = pool->add_native_task(static_nested_yielding_task, nullptr, true);
+	while (!nested_started.is_set()) {
+		OS::get_singleton()->delay_usec(1);
+	}
+
+	pool->notify_yield_over(outer);
+	pool->notify_yield_over(nested);
+	nested_may_yield.set();
+
+	for (int i = 0; i < 2000 && counter[1].get() == 0; i++) {
+		OS::get_singleton()->delay_usec(1000);
+	}
+	CHECK_MESSAGE(counter[1].get() == 1, "The outer task should have been woken by its own notification.");
+
+	pool->notify_yield_over(outer); // Don't hang when the check failed.
+	pool->wait_for_task_completion(outer);
+	pool->wait_for_task_completion(nested);
+	exit.set();
+	for (WorkerThreadPool::TaskID task : busy) {
+		pool->wait_for_task_completion(task);
+	}
+}
+
 } // namespace TestWorkerThreadPool

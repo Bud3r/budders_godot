@@ -350,7 +350,7 @@ bool godotsharp_internal_script_load(const String *p_path, Ref<CSharpScript> *r_
 
 void godotsharp_internal_reload_registered_script(CSharpScript *p_script) {
 	CRASH_COND(!p_script);
-	CSharpScript::reload_registered_script(Ref<CSharpScript>(p_script));
+	CSharpScript::reload_registered_script(p_script);
 }
 
 void godotsharp_array_filter_godot_objects_by_native(StringName *p_native_name, const Array *p_input, Array *r_output) {

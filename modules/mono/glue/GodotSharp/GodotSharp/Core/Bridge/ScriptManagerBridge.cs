@@ -510,26 +510,49 @@ namespace Godot.Bridge
             GetOrCreateScriptBridgeForType(scriptType, outScript);
         }
 
+        /// <summary>
+        /// Must be called with the upgradeable lock held.
+        /// </summary>
+        private static unsafe bool TryGetExistingScriptForType(Type scriptType, godot_ref* outScript)
+        {
+            if (!_scriptTypeBiMap.TryGetScriptPtr(scriptType, out IntPtr scriptPtr))
+                return false;
+
+            NativeFuncs.godotsharp_ref_new_from_ref_counted_ptr(out *outScript, scriptPtr);
+            if (!outScript->IsNull)
+                return true;
+
+            // Its last reference is gone and another thread is deleting it, but has yet to remove it from the map.
+            _scriptTypeBiMap.ReadWriteLock.EnterWriteLock();
+            try
+            {
+                _scriptTypeBiMap.Remove(scriptPtr);
+            }
+            finally
+            {
+                _scriptTypeBiMap.ReadWriteLock.ExitWriteLock();
+            }
+
+            return false;
+        }
+
         private static unsafe void GetOrCreateScriptBridgeForType(Type scriptType, godot_ref* outScript)
         {
             _scriptTypeBiMap.ReadWriteLock.EnterUpgradeableReadLock();
             try
             {
-                if (_scriptTypeBiMap.TryGetScriptPtr(scriptType, out IntPtr scriptPtr))
+                if (!TryGetExistingScriptForType(scriptType, outScript))
                 {
-                    // Use existing
-                    NativeFuncs.godotsharp_ref_new_from_ref_counted_ptr(out *outScript, scriptPtr);
-                    return;
+                    // This path is slower, but it's only executed for the first instantiation of the type
+                    CreateScriptBridgeForType(scriptType, outScript);
                 }
-
-                // This path is slower, but it's only executed for the first instantiation of the type
-                CreateScriptBridgeForType(scriptType, outScript);
             }
             finally
             {
                 _scriptTypeBiMap.ReadWriteLock.ExitUpgradeableReadLock();
             }
 
+            // Also for an existing script: another thread may have just added it and still be loading it.
             NativeFuncs.godotsharp_internal_reload_registered_script(outScript->Reference);
         }
 
@@ -541,29 +564,25 @@ namespace Godot.Bridge
                 _scriptTypeBiMap.ReadWriteLock.EnterUpgradeableReadLock();
                 try
                 {
-                    if (_scriptTypeBiMap.TryGetScriptPtr(scriptType, out IntPtr scriptPtr))
+                    if (!TryGetExistingScriptForType(scriptType, outScript))
                     {
-                        // Use existing
-                        NativeFuncs.godotsharp_ref_new_from_ref_counted_ptr(out *outScript, scriptPtr);
-                        scriptPath = null;
-                        return false;
-                    }
+                        // This path is slower, but it's only executed for the first instantiation of the type
 
-                    // This path is slower, but it's only executed for the first instantiation of the type
-
-                    if (_pathTypeBiMap.TryGetScriptPath(scriptType, out scriptPath))
-                        return true;
-
-                    if (scriptType.IsConstructedGenericType)
-                    {
-                        // If the script type is generic, also try looking for the path of the generic type definition
-                        // since we can use it to create the script.
-                        Type genericTypeDefinition = scriptType.GetGenericTypeDefinition();
-                        if (_pathTypeBiMap.TryGetGenericTypeDefinitionPath(genericTypeDefinition, out scriptPath))
+                        if (_pathTypeBiMap.TryGetScriptPath(scriptType, out scriptPath))
                             return true;
+
+                        if (scriptType.IsConstructedGenericType)
+                        {
+                            // If the script type is generic, also try looking for the path of the generic type definition
+                            // since we can use it to create the script.
+                            Type genericTypeDefinition = scriptType.GetGenericTypeDefinition();
+                            if (_pathTypeBiMap.TryGetGenericTypeDefinitionPath(genericTypeDefinition, out scriptPath))
+                                return true;
+                        }
+
+                        CreateScriptBridgeForType(scriptType, outScript);
                     }
 
-                    CreateScriptBridgeForType(scriptType, outScript);
                     scriptPath = null;
                 }
                 finally
@@ -571,6 +590,7 @@ namespace Godot.Bridge
                     _scriptTypeBiMap.ReadWriteLock.ExitUpgradeableReadLock();
                 }
 
+                // Also for an existing script: another thread may have just added it and still be loading it.
                 NativeFuncs.godotsharp_internal_reload_registered_script(outScript->Reference);
                 return false;
             }

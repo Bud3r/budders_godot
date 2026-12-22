@@ -276,8 +276,21 @@ namespace Godot.NativeInterop
             if (size == 0)
                 return string.Empty;
             size -= 1; // zero at the end
-            int sizeInBytes = size * SizeOfChar32;
-            return System.Text.Encoding.UTF32.GetString(bytes, sizeInBytes);
+
+            // The decoder allocates a fallback buffer on every call, so it only gets the strings that need it.
+            var utf32 = new ReadOnlySpan<uint>(bytes, size);
+            foreach (uint c in utf32)
+            {
+                if (c > char.MaxValue || char.IsSurrogate((char)c))
+                    return System.Text.Encoding.UTF32.GetString(bytes, size * SizeOfChar32);
+            }
+
+            return string.Create(size, p_string.Buffer, static (utf16, buffer) =>
+            {
+                uint* source = (uint*)buffer;
+                for (int i = 0; i < utf16.Length; i++)
+                    utf16[i] = (char)source[i];
+            });
         }
 
         // Callable

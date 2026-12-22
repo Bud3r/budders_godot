@@ -1190,6 +1190,40 @@ bool SceneTree::is_suspended() const {
 	return suspended;
 }
 
+// Nodes that start processing are appended to an otherwise sorted list, so a few of them are inserted rather than sorting it all again.
+template <typename C>
+static void _sort_process_nodes(Vector<Node *> &r_nodes) {
+	const int64_t count = r_nodes.size();
+	Node **nodes = r_nodes.ptrw();
+	C less;
+
+	int64_t sorted = 1;
+	while (sorted < count && !less(nodes[sorted], nodes[sorted - 1])) {
+		sorted++;
+	}
+
+	if (count - sorted > 64) {
+		r_nodes.sort_custom<C>();
+		return;
+	}
+
+	for (; sorted < count; sorted++) {
+		Node *node = nodes[sorted];
+		int64_t low = 0;
+		int64_t high = sorted;
+		while (low < high) {
+			const int64_t middle = (low + high) / 2;
+			if (less(node, nodes[middle])) {
+				high = middle;
+			} else {
+				low = middle + 1;
+			}
+		}
+		memmove(nodes + low + 1, nodes + low, (sorted - low) * sizeof(Node *));
+		nodes[low] = node;
+	}
+}
+
 void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 	// When reading this function, keep in mind that this code must work in a way where
 	// if any node is removed, this needs to continue working.
@@ -1203,12 +1237,12 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 
 	if (p_physics) {
 		if (p_group->physics_node_order_dirty) {
-			nodes.sort_custom<Node::ComparatorWithPhysicsPriority>();
+			_sort_process_nodes<Node::ComparatorWithPhysicsPriority>(nodes);
 			p_group->physics_node_order_dirty = false;
 		}
 	} else {
 		if (p_group->node_order_dirty) {
-			nodes.sort_custom<Node::ComparatorWithPriority>();
+			_sort_process_nodes<Node::ComparatorWithPriority>(nodes);
 			p_group->node_order_dirty = false;
 		}
 	}

@@ -28,6 +28,7 @@ namespace Godot
         private static readonly object _releaseLock = new();
         private static List<IFinalizedNativeValue> _recent = new();
         private static List<IFinalizedNativeValue> _old = new();
+        private static List<IFinalizedNativeValue>? _spare;
         private static long _lastSwapMsec;
         private static bool _shutDown;
 
@@ -58,12 +59,12 @@ namespace Godot
             {
                 toRelease = _old;
                 _old = _recent;
-                _recent = new List<IFinalizedNativeValue>(_old.Count);
+                _recent = Interlocked.Exchange(ref _spare, null) ?? new List<IFinalizedNativeValue>(_old.Count);
             }
 
             // Freeing a value can free resources with it, so it's kept off the main thread, as finalizers do.
             if (toRelease.Count > 0)
-                ThreadPool.UnsafeQueueUserWorkItem(static values => Release(values), toRelease, preferLocal: false);
+                ThreadPool.UnsafeQueueUserWorkItem(static values => ReleaseAndKeepList(values), toRelease, preferLocal: false);
         }
 
         /// <summary>
@@ -81,6 +82,13 @@ namespace Godot
 
             Release(old);
             Release(recent);
+        }
+
+        private static void ReleaseAndKeepList(List<IFinalizedNativeValue> values)
+        {
+            Release(values);
+            values.Clear();
+            Volatile.Write(ref _spare, values);
         }
 
         private static void Release(List<IFinalizedNativeValue> values)

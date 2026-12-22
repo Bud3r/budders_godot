@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/object/class_db.h"
+#include "core/object/parallel_batch.h"
 
 #ifndef DISABLE_DEPRECATED
 #include "servers/physics_3d/physics_server_3d_extension.h"
@@ -40,17 +41,109 @@
 //so, if you pass 45 as limit, avoid numerical precision errors when angle is 45.
 #define FLOOR_ANGLE_THRESHOLD 0.01
 
+// The bodies of a moving group stand on the same few floors, whose direct state is made the first time it is asked for.
+static BinaryMutex move_group_state_mutex;
+
+Transform3D CharacterBody3D::_get_move_transform() const {
+	return in_move_group ? group_transform : get_global_transform();
+}
+
+void CharacterBody3D::_set_move_transform(const Transform3D &p_transform) {
+	if (in_move_group) {
+		group_transform = p_transform;
+	} else {
+		set_global_transform(p_transform);
+	}
+}
+
+bool CharacterBody3D::_move_and_collide(const PS3DT::MotionParameters &p_parameters, PS3DT::MotionResult &r_result, bool p_test_only, bool p_cancel_sliding) {
+	if (!in_move_group) {
+		return move_and_collide(p_parameters, r_result, p_test_only, p_cancel_sliding);
+	}
+	const bool collided = move_and_collide(p_parameters, r_result, true, p_cancel_sliding);
+	if (!p_test_only) {
+		group_transform = p_parameters.from;
+		group_transform.origin += r_result.travel;
+	}
+	return collided;
+}
+
 bool CharacterBody3D::move_and_slide() {
 	// Hack in order to work with calling from _process as well as from _physics_process; calling from thread is risky
 	double delta = Engine::get_singleton()->is_in_physics_frame() ? get_physics_process_delta_time() : get_process_delta_time();
+	_move_and_slide(delta);
+	return motion_results.size() > 0;
+}
 
+// Moves every body as move_and_slide() would, on worker threads as well as the calling one. All of them
+// see the world as it was before the call, so bodies that can collide with each other do not belong in
+// one group. The nodes move once all are done, in order.
+void CharacterBody3D::move_and_slide_group(const TypedArray<CharacterBody3D> &p_bodies) {
+	ERR_FAIL_COND_MSG(!Thread::is_main_thread(), "move_and_slide_group() must be called from the main thread.");
+
+	struct Group {
+		LocalVector<CharacterBody3D *> bodies;
+		LocalVector<ObjectID> ids;
+		double delta = 0.0;
+	} group;
+
+	for (int i = 0; i < p_bodies.size(); i++) {
+		CharacterBody3D *body = Object::cast_to<CharacterBody3D>(p_bodies[i].get_validated_object());
+		if (!body || !body->is_inside_tree()) {
+			continue;
+		}
+		ERR_CONTINUE_MSG(body->in_move_group, "move_and_slide_group() was given the same body twice.");
+		body->group_transform = body->get_global_transform();
+		body->in_move_group = true;
+		group.bodies.push_back(body);
+		group.ids.push_back(body->get_instance_id());
+	}
+
+	if (group.bodies.is_empty()) {
+		return;
+	}
+
+	group.delta = Engine::get_singleton()->is_in_physics_frame() ? group.bodies[0]->get_physics_process_delta_time() : group.bodies[0]->get_process_delta_time();
+
+	// The first on its own: what the physics server puts off until it is queried gets done here.
+	group.bodies[0]->_move_and_slide(group.delta);
+
+	if (!PhysicsServer3D::get_singleton()->can_query_bodies_on_threads()) {
+		for (uint32_t i = 1; i < group.bodies.size(); i++) {
+			group.bodies[i]->_move_and_slide(group.delta);
+		}
+	} else if (group.bodies.size() > 1) {
+		PhysicsServer3D::set_body_queries_on_threads(true);
+		ParallelBatch::run(
+				group.bodies.size() - 1, [](void *p_userdata, uint32_t p_index) {
+					Group *work = static_cast<Group *>(p_userdata);
+					work->bodies[p_index + 1]->_move_and_slide(work->delta);
+				},
+				&group);
+		PhysicsServer3D::set_body_queries_on_threads(false);
+	}
+
+	for (CharacterBody3D *body : group.bodies) {
+		body->in_move_group = false;
+	}
+	for (const ObjectID &id : group.ids) {
+		// Moving a node can run scripts, which may free the bodies after it.
+		CharacterBody3D *body = ObjectDB::get_instance<CharacterBody3D>(id);
+		if (body && body->is_inside_tree()) {
+			body->set_global_transform(body->group_transform);
+		}
+	}
+}
+
+void CharacterBody3D::_move_and_slide(double p_delta) {
+	const double delta = p_delta;
 	for (int i = 0; i < 3; i++) {
 		if (locked_axis & (1 << i)) {
 			velocity[i] = 0.0;
 		}
 	}
 
-	Transform3D gt = get_global_transform();
+	Transform3D gt = _get_move_transform();
 	previous_position = gt.origin;
 
 	Vector3 current_platform_velocity = platform_velocity;
@@ -74,7 +167,13 @@ bool CharacterBody3D::move_and_slide() {
 			// to dangling RIDs (access after free) in this scenario.
 			if (platform_object_id.is_null() || ObjectDB::get_instance(platform_object_id)) {
 				// This approach makes sure there is less delay between the actual body velocity and the one we saved.
+				if (in_move_group) {
+					move_group_state_mutex.lock();
+				}
 				bs = PhysicsServer3D::get_singleton()->body_get_direct_state(platform_rid);
+				if (in_move_group) {
+					move_group_state_mutex.unlock();
+				}
 			}
 
 			if (bs) {
@@ -98,7 +197,7 @@ bool CharacterBody3D::move_and_slide() {
 	last_motion = Vector3();
 
 	if (!current_platform_velocity.is_zero_approx()) {
-		PS3DT::MotionParameters parameters(get_global_transform(), current_platform_velocity * delta, margin);
+		PS3DT::MotionParameters parameters(_get_move_transform(), current_platform_velocity * delta, margin);
 		parameters.recovery_as_collision = true; // Also report collisions generated only from recovery.
 
 		parameters.exclude_bodies.insert(platform_rid);
@@ -107,7 +206,7 @@ bool CharacterBody3D::move_and_slide() {
 		}
 
 		PS3DT::MotionResult floor_result;
-		if (move_and_collide(parameters, floor_result, false, false)) {
+		if (_move_and_collide(parameters, floor_result, false, false)) {
 			motion_results.push_back(floor_result);
 
 			CollisionState result_state;
@@ -122,7 +221,7 @@ bool CharacterBody3D::move_and_slide() {
 	}
 
 	// Compute real velocity.
-	real_velocity = get_position_delta() / delta;
+	real_velocity = (_get_move_transform().origin - previous_position) / delta;
 
 	if (platform_on_leave != PLATFORM_ON_LEAVE_DO_NOTHING) {
 		// Add last platform velocity when just left a moving platform.
@@ -133,8 +232,6 @@ bool CharacterBody3D::move_and_slide() {
 			velocity += current_platform_velocity;
 		}
 	}
-
-	return motion_results.size() > 0;
 }
 
 void CharacterBody3D::_move_and_slide_grounded(double p_delta, bool p_was_on_floor) {
@@ -163,12 +260,12 @@ void CharacterBody3D::_move_and_slide_grounded(double p_delta, bool p_was_on_flo
 	Vector3 total_travel;
 
 	for (int iteration = 0; iteration < max_slides; ++iteration) {
-		PS3DT::MotionParameters parameters(get_global_transform(), motion, margin);
+		PS3DT::MotionParameters parameters(_get_move_transform(), motion, margin);
 		parameters.max_collisions = 6; // There can be 4 collisions between 2 walls + 2 more for the floor.
 		parameters.recovery_as_collision = true; // Also report collisions generated only from recovery.
 
 		PS3DT::MotionResult result;
-		bool collided = move_and_collide(parameters, result, false, !sliding_enabled);
+		bool collided = _move_and_collide(parameters, result, false, !sliding_enabled);
 
 		last_motion = result.travel;
 
@@ -194,11 +291,11 @@ void CharacterBody3D::_move_and_slide_grounded(double p_delta, bool p_was_on_flo
 			}
 
 			if (collision_state.floor && floor_stop_on_slope && (velocity.normalized() + up_direction).length() < 0.01f) {
-				Transform3D gt = get_global_transform();
+				Transform3D gt = _get_move_transform();
 				if (result.travel.length() <= margin + CMP_EPSILON) {
 					gt.origin -= result.travel;
 				}
-				set_global_transform(gt);
+				_set_move_transform(gt);
 				velocity = Vector3();
 				motion = Vector3();
 				last_motion = Vector3();
@@ -230,7 +327,7 @@ void CharacterBody3D::_move_and_slide_grounded(double p_delta, bool p_was_on_flo
 						apply_default_sliding = false;
 						if (p_was_on_floor && !vel_dir_facing_up) {
 							// Cancel the motion.
-							Transform3D gt = get_global_transform();
+							Transform3D gt = _get_move_transform();
 							real_t travel_total = result.travel.length();
 							real_t cancel_dist_max = MIN(0.1f, margin * 20.0f);
 							if (travel_total <= margin + CMP_EPSILON) {
@@ -246,7 +343,7 @@ void CharacterBody3D::_move_and_slide_grounded(double p_delta, bool p_was_on_flo
 								result.travel = result.travel.slide(up_direction);
 								motion = result.remainder;
 							}
-							set_global_transform(gt);
+							_set_move_transform(gt);
 							// Determines if you are on the ground, and limits the possibility of climbing on the walls because of the approximations.
 							_snap_on_floor(true, false);
 						} else {
@@ -369,9 +466,9 @@ void CharacterBody3D::_move_and_slide_grounded(double p_delta, bool p_was_on_flo
 		else if (floor_constant_speed && first_slide && _on_floor_if_snapped(p_was_on_floor, vel_dir_facing_up)) {
 			can_apply_constant_speed = false;
 			sliding_enabled = true;
-			Transform3D gt = get_global_transform();
+			Transform3D gt = _get_move_transform();
 			gt.origin = gt.origin - result.travel;
-			set_global_transform(gt);
+			_set_move_transform(gt);
 
 			// Slide using the intersection between the motion plane and the floor plane,
 			// in order to keep the direction intact.
@@ -410,11 +507,11 @@ void CharacterBody3D::_move_and_slide_floating(double p_delta) {
 
 	bool first_slide = true;
 	for (int iteration = 0; iteration < max_slides; ++iteration) {
-		PS3DT::MotionParameters parameters(get_global_transform(), motion, margin);
+		PS3DT::MotionParameters parameters(_get_move_transform(), motion, margin);
 		parameters.recovery_as_collision = true; // Also report collisions generated only from recovery.
 
 		PS3DT::MotionResult result;
-		bool collided = move_and_collide(parameters, result, false, false);
+		bool collided = _move_and_collide(parameters, result, false, false);
 
 		last_motion = result.travel;
 
@@ -432,9 +529,9 @@ void CharacterBody3D::_move_and_slide_floating(double p_delta) {
 			if (wall_min_slide_angle != 0 && Math::acos(wall_normal.dot(-velocity.normalized())) < wall_min_slide_angle + FLOOR_ANGLE_THRESHOLD) {
 				motion = Vector3();
 				if (result.travel.length() < margin + CMP_EPSILON) {
-					Transform3D gt = get_global_transform();
+					Transform3D gt = _get_move_transform();
 					gt.origin -= result.travel;
-					set_global_transform(gt);
+					_set_move_transform(gt);
 				}
 			} else if (first_slide) {
 				Vector3 motion_slide_norm = result.remainder.slide(wall_normal).normalized();
@@ -464,13 +561,13 @@ void CharacterBody3D::apply_floor_snap() {
 	// Snap by at least collision margin to keep floor state consistent.
 	real_t length = MAX(floor_snap_length, margin);
 
-	PS3DT::MotionParameters parameters(get_global_transform(), -up_direction * length, margin);
+	PS3DT::MotionParameters parameters(_get_move_transform(), -up_direction * length, margin);
 	parameters.max_collisions = 4;
 	parameters.recovery_as_collision = true; // Also report collisions generated only from recovery.
 	parameters.collide_separation_ray = true;
 
 	PS3DT::MotionResult result;
-	if (move_and_collide(parameters, result, true, false)) {
+	if (_move_and_collide(parameters, result, true, false)) {
 		CollisionState result_state;
 		// Apply direction for floor only.
 		_set_collision_direction(result, result_state, CollisionState(true, false, false));
@@ -487,7 +584,7 @@ void CharacterBody3D::apply_floor_snap() {
 			}
 
 			parameters.from.origin += result.travel;
-			set_global_transform(parameters.from);
+			_set_move_transform(parameters.from);
 		}
 	}
 }
@@ -508,13 +605,13 @@ bool CharacterBody3D::_on_floor_if_snapped(bool p_was_on_floor, bool p_vel_dir_f
 	// Snap by at least collision margin to keep floor state consistent.
 	real_t length = MAX(floor_snap_length, margin);
 
-	PS3DT::MotionParameters parameters(get_global_transform(), -up_direction * length, margin);
+	PS3DT::MotionParameters parameters(_get_move_transform(), -up_direction * length, margin);
 	parameters.max_collisions = 4;
 	parameters.recovery_as_collision = true; // Also report collisions generated only from recovery.
 	parameters.collide_separation_ray = true;
 
 	PS3DT::MotionResult result;
-	if (move_and_collide(parameters, result, true, false)) {
+	if (_move_and_collide(parameters, result, true, false)) {
 		CollisionState result_state;
 		// Don't apply direction for any type.
 		_set_collision_direction(result, result_state, CollisionState());
@@ -614,7 +711,13 @@ void CharacterBody3D::_set_collision_direction(const PS3DT::MotionResult &p_resu
 }
 
 void CharacterBody3D::_set_platform_data(const PS3DT::MotionCollision &p_collision) {
+	if (in_move_group) {
+		move_group_state_mutex.lock();
+	}
 	PhysicsDirectBodyState3D *bs = PhysicsServer3D::get_singleton()->body_get_direct_state(p_collision.collider);
+	if (in_move_group) {
+		move_group_state_mutex.unlock();
+	}
 	if (bs == nullptr) {
 		return;
 	}
@@ -868,6 +971,7 @@ void CharacterBody3D::_notification(int p_what) {
 
 void CharacterBody3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("move_and_slide"), &CharacterBody3D::move_and_slide);
+	ClassDB::bind_static_method("CharacterBody3D", D_METHOD("move_and_slide_group", "bodies"), &CharacterBody3D::move_and_slide_group);
 	ClassDB::bind_method(D_METHOD("apply_floor_snap"), &CharacterBody3D::apply_floor_snap);
 
 	ClassDB::bind_method(D_METHOD("set_velocity", "velocity"), &CharacterBody3D::set_velocity);

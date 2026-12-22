@@ -35,6 +35,7 @@
 #include "core/object/ref_counted.h"
 
 PhysicsServer3D *PhysicsServer3D::singleton = nullptr;
+bool PhysicsServer3D::body_queries_on_threads = false;
 
 PhysicsServer3D *PhysicsServer3D::get_singleton() {
 	return singleton;

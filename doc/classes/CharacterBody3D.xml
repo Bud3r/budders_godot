@@ -139,6 +139,14 @@
 				Returns [code]true[/code] if the body collided, otherwise, returns [code]false[/code].
 			</description>
 		</method>
+		<method name="move_and_slide_group" qualifiers="static">
+			<return type="void" />
+			<param index="0" name="bodies" type="CharacterBody3D[]" />
+			<description>
+				Moves every body in [param bodies] as [method move_and_slide] would, using worker threads. Each body sees the world as it was before the call, so bodies that can collide with each other should not be in the same group. The nodes are moved in order once all of them are done.
+				Physics servers that cannot be queried from several threads move the bodies one after another.
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="floor_block_on_wall" type="bool" setter="set_floor_block_on_wall_enabled" getter="is_floor_block_on_wall_enabled" default="true">

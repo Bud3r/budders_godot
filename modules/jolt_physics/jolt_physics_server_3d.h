@@ -295,6 +295,7 @@ public:
 	virtual void body_set_ray_pickable(RID p_body, bool p_enable) override;
 
 	virtual bool body_test_motion(RID p_body, const PS3DT::MotionParameters &p_parameters, PS3DT::MotionResult *r_result) override;
+	virtual bool can_query_bodies_on_threads() const override { return true; }
 
 	virtual PhysicsDirectBodyState3D *body_get_direct_state(RID p_body) override;
 

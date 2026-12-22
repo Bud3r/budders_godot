@@ -47,6 +47,7 @@ public:
 		PLATFORM_ON_LEAVE_DO_NOTHING,
 	};
 	bool move_and_slide();
+	static void move_and_slide_group(const TypedArray<CharacterBody3D> &p_bodies);
 	void apply_floor_snap();
 
 	const Vector3 &get_velocity() const;
@@ -164,6 +165,14 @@ private:
 	Vector<PS3DT::MotionResult> motion_results;
 	Vector<Ref<KinematicCollision3D>> slide_colliders;
 
+	// While a group moves, its bodies track where they are here: worker threads must not touch the scene tree.
+	bool in_move_group = false;
+	Transform3D group_transform;
+
+	Transform3D _get_move_transform() const;
+	void _set_move_transform(const Transform3D &p_transform);
+	bool _move_and_collide(const PS3DT::MotionParameters &p_parameters, PS3DT::MotionResult &r_result, bool p_test_only, bool p_cancel_sliding);
+	void _move_and_slide(double p_delta);
 	void _move_and_slide_floating(double p_delta);
 	void _move_and_slide_grounded(double p_delta, bool p_was_on_floor);
 

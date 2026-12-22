@@ -62,8 +62,16 @@ class PhysicsServer3D : public Object {
 protected:
 	static void _bind_methods();
 
+protected:
+	// Set by the main thread while it waits for worker threads that only test motions and read body states.
+	static bool body_queries_on_threads;
+
 public:
 	static PhysicsServer3D *get_singleton();
+
+	// Whether several threads may test motions at once.
+	virtual bool can_query_bodies_on_threads() const { return false; }
+	static void set_body_queries_on_threads(bool p_enabled) { body_queries_on_threads = p_enabled; }
 
 	void debug_set_enabled(bool p_enabled);
 	bool debug_is_enabled() const;

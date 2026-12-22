@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Godot.NativeInterop;
 
 #nullable enable
@@ -49,11 +51,8 @@ namespace Godot
                     self.Dispose();
             }
 
-            foreach (WeakReference<IDisposable> item in OtherInstances.Keys)
-            {
-                if (item.TryGetTarget(out IDisposable? self))
-                    self.Dispose();
-            }
+            for (int slot = 1; TryGetDisposable(slot, out IDisposable? self); slot++)
+                self?.Dispose();
 
             FinalizedNativeValues.ReleaseAll();
 
@@ -64,8 +63,12 @@ namespace Godot
         private static ConcurrentDictionary<WeakReference<GodotObject>, byte> GodotObjectInstances { get; } =
             new();
 
-        private static ConcurrentDictionary<WeakReference<IDisposable>, byte> OtherInstances { get; } =
-            new();
+        // StringName, NodePath, collections and Variants come and go by the hundred every frame, so they share a
+        // table of weak handles that are pointed at the next instance instead of being freed. Slot 0 is never used.
+        private static readonly object _slotsLock = new();
+        private static readonly Stack<int> _freeSlots = new();
+        private static GCHandle[] _slots = new GCHandle[1024];
+        private static int _slotCount = 1;
 
         public static WeakReference<GodotObject> RegisterGodotObject(GodotObject godotObject)
         {
@@ -74,11 +77,32 @@ namespace Godot
             return weakReferenceToSelf;
         }
 
-        public static WeakReference<IDisposable> RegisterDisposable(IDisposable disposable)
+        public static int RegisterDisposable(IDisposable disposable)
         {
-            var weakReferenceToSelf = new WeakReference<IDisposable>(disposable);
-            OtherInstances.TryAdd(weakReferenceToSelf, 0);
-            return weakReferenceToSelf;
+            lock (_slotsLock)
+            {
+                if (_freeSlots.TryPop(out int slot))
+                {
+                    _slots[slot].Target = disposable;
+                    return slot;
+                }
+
+                if (_slotCount == _slots.Length)
+                    Array.Resize(ref _slots, _slotCount * 2);
+
+                _slots[_slotCount] = GCHandle.Alloc(disposable, GCHandleType.Weak);
+                return _slotCount++;
+            }
+        }
+
+        private static bool TryGetDisposable(int slot, out IDisposable? disposable)
+        {
+            lock (_slotsLock)
+            {
+                bool exists = slot < _slotCount;
+                disposable = exists ? (IDisposable?)_slots[slot].Target : null;
+                return exists;
+            }
         }
 
         public static void UnregisterGodotObject(GodotObject godotObject, WeakReference<GodotObject> weakReferenceToSelf)
@@ -87,10 +111,17 @@ namespace Godot
                 throw new ArgumentException("Godot Object not registered.", nameof(weakReferenceToSelf));
         }
 
-        public static void UnregisterDisposable(WeakReference<IDisposable> weakReference)
+        public static void UnregisterDisposable(ref int slot)
         {
-            if (!OtherInstances.TryRemove(weakReference, out _))
-                throw new ArgumentException("Disposable not registered.", nameof(weakReference));
+            int registered = Interlocked.Exchange(ref slot, 0);
+            if (registered == 0)
+                return;
+
+            lock (_slotsLock)
+            {
+                _slots[registered].Target = null;
+                _freeSlots.Push(registered);
+            }
         }
     }
 }

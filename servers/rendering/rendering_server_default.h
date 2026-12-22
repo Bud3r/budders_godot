@@ -97,6 +97,10 @@ class RenderingServerDefault : public RenderingServer {
 
 	void _call_on_render_thread(const Callable &p_callable);
 
+	void _set_physics_interpolation_enabled(bool p_enabled);
+	void _tick();
+	void _pre_draw(bool p_will_draw);
+
 	// Environment variable GODOT_RS_SYNC_REPORT=1: every 600 frames, print which calls made the main
 	// thread wait for the render thread.
 	struct SyncStat {

@@ -488,6 +488,13 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	float light_length = length(light_rel_vec);
 	half omni_attenuation = get_omni_attenuation(light_length, omni_lights.data[idx].inv_radius, omni_lights.data[idx].attenuation);
 
+#if !defined(LIGHT_CODE_USED) && !defined(LIGHT_TRANSMITTANCE_USED)
+	// Clusters are coarse: many of the fragments that reach this are out of the light's range.
+	if (omni_attenuation <= half(0.0)) {
+		return;
+	}
+#endif
+
 	// Compute size.
 	half size = half(0.0);
 	if (sc_use_light_soft_shadows() && omni_lights.data[idx].size > 0.0) {
@@ -797,6 +804,12 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	// This conversion to a highp float is crucial to prevent light leaking due to precision errors.
 	float spot_rim = max(1e-4, (1.0 - scos) / (1.0 - cone_angle));
 	spot_attenuation *= half(1.0 - pow(spot_rim, spot_lights.data[idx].cone_attenuation));
+
+#if !defined(LIGHT_CODE_USED) && !defined(LIGHT_TRANSMITTANCE_USED)
+	if (spot_attenuation <= half(0.0)) {
+		return;
+	}
+#endif
 
 	// Compute size.
 	half size = half(0.0);

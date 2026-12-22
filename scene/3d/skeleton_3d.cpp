@@ -437,6 +437,11 @@ void Skeleton3D::_notification(int p_what) {
 					E->skeleton_version = version;
 				}
 
+				// Sent as one command: one per bone locks the rendering command queue once each.
+				Vector<Transform3D> bind_transforms;
+				bind_transforms.resize(bind_count);
+				Transform3D *bind_transforms_ptr = bind_transforms.ptrw();
+
 				for (uint32_t i = 0; i < bind_count; i++) {
 					uint32_t bone_index = E->skin_bone_indices_ptrs[i];
 					ERR_CONTINUE(bone_index >= (uint32_t)len);
@@ -444,8 +449,9 @@ void Skeleton3D::_notification(int p_what) {
 					if (bonesptr[bone_index].is_skin_scaled) {
 						bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
 					}
-					rs->skeleton_bone_set_transform(skeleton, i, bonesptr[bone_index].global_pose * bind_pose_transform);
+					bind_transforms_ptr[i] = bonesptr[bone_index].global_pose * bind_pose_transform;
 				}
+				rs->skeleton_set_bone_transforms(skeleton, bind_transforms);
 			}
 
 			if (!modifiers.is_empty()) {

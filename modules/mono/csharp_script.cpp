@@ -845,12 +845,7 @@ void CSharpLanguage::reload_assemblies() {
 			bool valid = GDMonoCache::managed_callbacks.ScriptManagerBridge_AddScriptBridge(scr.ptr(), &script_path);
 
 			if (valid) {
-				scr->valid = true;
-
-				CSharpScript::update_script_class_info(scr);
-
-				// Ensure that the next call to CSharpScript::reload will refresh the exports
-				scr->reload_invalidated = true;
+				scr->_load_class_info();
 			}
 		}
 	}
@@ -858,6 +853,8 @@ void CSharpLanguage::reload_assemblies() {
 	List<Ref<CSharpScript>> to_reload_state;
 
 	for (Ref<CSharpScript> &scr : to_reload) {
+		// Ensure that CSharpScript::reload will refresh the exports
+		scr->reload_invalidated = true;
 #ifdef TOOLS_ENABLED
 		scr->exports_invalidated = true;
 #endif
@@ -2196,6 +2193,12 @@ CSharpInstance::~CSharpInstance() {
 	}
 }
 
+Mutex CSharpScript::class_info_mutex;
+thread_local CSharpScript::ClassInfo *CSharpScript::collected_class_info = nullptr;
+#ifdef TOOLS_ENABLED
+thread_local HashMap<StringName, Variant> *CSharpScript::collected_default_values = nullptr;
+#endif
+
 #ifdef TOOLS_ENABLED
 void CSharpScript::_placeholder_erased(PlaceHolderScriptInstance *p_placeholder) {
 	placeholders.erase(p_placeholder);
@@ -2204,6 +2207,8 @@ void CSharpScript::_placeholder_erased(PlaceHolderScriptInstance *p_placeholder)
 
 #ifdef TOOLS_ENABLED
 void CSharpScript::_update_exports_values(HashMap<StringName, Variant> &values, List<PropertyInfo> &propnames) {
+	MutexLock lock(class_info_mutex);
+
 	for (const KeyValue<StringName, Variant> &E : exported_members_defval_cache) {
 		values[E.key] = E.value;
 	}
@@ -2220,11 +2225,13 @@ void CSharpScript::_update_exports_values(HashMap<StringName, Variant> &values, 
 
 void GD_CLR_STDCALL CSharpScript::_add_property_info_list_callback(CSharpScript *p_script, const String *p_current_class_name, void *p_props, int32_t p_count) {
 	GDMonoCache::godotsharp_property_info *props = (GDMonoCache::godotsharp_property_info *)p_props;
+	ClassInfo *info = collected_class_info;
 
 #ifdef TOOLS_ENABLED
-	p_script->exported_members_cache.push_back(PropertyInfo(
-			Variant::NIL, p_script->type_info.class_name, PROPERTY_HINT_NONE,
-			p_script->get_path(), PROPERTY_USAGE_CATEGORY));
+	// The hint string is the script's path, set along with it.
+	info->exported_members_cache.push_back(PropertyInfo(
+			Variant::NIL, info->type_info.class_name, PROPERTY_HINT_NONE,
+			"", PROPERTY_USAGE_CATEGORY));
 #endif
 
 	for (int i = 0; i < p_count; i++) {
@@ -2241,15 +2248,15 @@ void GD_CLR_STDCALL CSharpScript::_add_property_info_list_callback(CSharpScript 
 
 		PropertyInfo pinfo(prop.type, name, prop.hint, hint_string, prop.usage, class_name);
 
-		p_script->member_info[name] = pinfo;
+		info->member_info[name] = pinfo;
 
 		if (prop.exported) {
 #ifdef TOOLS_ENABLED
-			p_script->exported_members_cache.push_back(pinfo);
+			info->exported_members_cache.push_back(pinfo);
 #endif
 
 #if defined(TOOLS_ENABLED) || defined(DEBUG_ENABLED)
-			p_script->exported_members_names.insert(name);
+			info->exported_members_names.insert(name);
 #endif // DEBUG_ENABLED
 		}
 	}
@@ -2265,7 +2272,7 @@ void GD_CLR_STDCALL CSharpScript::_add_property_default_values_callback(CSharpSc
 		StringName name = *reinterpret_cast<const StringName *>(&def_val_pair.name);
 		Variant value = *reinterpret_cast<const Variant *>(&def_val_pair.value);
 
-		p_script->exported_members_defval_cache[name] = value;
+		(*collected_default_values)[name] = value;
 	}
 }
 #endif
@@ -2284,32 +2291,22 @@ bool CSharpScript::_update_exports(PlaceHolderScriptInstance *p_instance_to_upda
 	bool changed = false;
 
 #ifdef TOOLS_ENABLED
-	if (exports_invalidated)
-#endif
-	{
-#ifdef TOOLS_ENABLED
-		exports_invalidated = false;
-#endif
-
+	if (exports_invalidated.exchange(false)) {
 		changed = true;
 
-		member_info.clear();
-
-#ifdef TOOLS_ENABLED
-		exported_members_cache.clear();
-		exported_members_defval_cache.clear();
-#endif
+		HashMap<StringName, Variant> default_values;
 
 		if (GDMonoCache::godot_api_cache_updated) {
-			GDMonoCache::managed_callbacks.ScriptManagerBridge_GetPropertyInfoList(this, &_add_property_info_list_callback);
-
-#ifdef TOOLS_ENABLED
+			HashMap<StringName, Variant> *outer = collected_default_values;
+			collected_default_values = &default_values;
 			GDMonoCache::managed_callbacks.ScriptManagerBridge_GetPropertyDefaultValues(this, &_add_property_default_values_callback);
-#endif
+			collected_default_values = outer;
 		}
+
+		MutexLock lock(class_info_mutex);
+		SWAP(exported_members_defval_cache, default_values);
 	}
 
-#ifdef TOOLS_ENABLED
 	if (is_editor) {
 		placeholder_fallback_enabled = false;
 
@@ -2369,9 +2366,18 @@ void CSharpScript::_get_property_list(List<PropertyInfo> *p_properties) const {
 
 #ifdef TOOLS_ENABLED
 void CSharpScript::_resource_path_changed() {
-	// If the script changed its path, update the exports.
-	exports_invalidated = true;
-	_update_exports();
+	{
+		MutexLock lock(class_info_mutex);
+		if (!exported_members_cache.is_empty()) {
+			exported_members_cache.front()->get().hint_string = get_path();
+		}
+	}
+
+	if (Engine::get_singleton()->is_editor_hint()) {
+		// Placeholders have a copy of the exports.
+		exports_invalidated = true;
+		_update_exports();
+	}
 }
 #endif
 
@@ -2379,7 +2385,7 @@ void CSharpScript::_bind_methods() {
 	ClassDB::bind_vararg_method(METHOD_FLAGS_DEFAULT, "new", &CSharpScript::_new, MethodInfo("new"));
 }
 
-void CSharpScript::reload_registered_script(Ref<CSharpScript> p_script) {
+void CSharpScript::reload_registered_script(CSharpScript *p_script) {
 	// IMPORTANT:
 	// This method must be called only after the CSharpScript and its associated type
 	// have been added to the script bridge map in the ScriptManagerBridge C# class.
@@ -2387,14 +2393,10 @@ void CSharpScript::reload_registered_script(Ref<CSharpScript> p_script) {
 
 	// This method should not fail, only assertions allowed.
 
-	// Unlike `reload`, we print an error rather than silently returning,
-	// as we can assert this won't be called a second time until invalidated.
-	ERR_FAIL_COND(!p_script->reload_invalidated);
-
-	p_script->valid = true;
-	p_script->reload_invalidated = false;
-
-	update_script_class_info(p_script);
+	// It's also called for a script that was in the map already, as the thread that added it may not be done loading it.
+	if (!p_script->reload_invalidated || !p_script->_load_class_info()) {
+		return;
+	}
 
 	p_script->_update_exports();
 
@@ -2410,8 +2412,8 @@ void CSharpScript::reload_registered_script(Ref<CSharpScript> p_script) {
 
 void GD_CLR_STDCALL CSharpScript::_try_add_method_tramp(CSharpScript *p_scr, const StringName *p_name, int32_t p_argc, godotsharp::MethodTrampoline p_trampoline, bool p_is_static) {
 	MethodKey method_key{ *p_name, p_argc };
-	if (!p_scr->method_trampolines.has(method_key)) {
-		p_scr->method_trampolines.insert_new(method_key, p_trampoline);
+	if (!collected_class_info->method_trampolines.has(method_key)) {
+		collected_class_info->method_trampolines.insert_new(method_key, p_trampoline);
 	}
 	// We add static methods to both `static_method_trampolines` and `method_trampolines`.
 	// This allows static methods to be called on instances (e.g., `object.SomeStaticMethod()`).
@@ -2428,14 +2430,14 @@ void GD_CLR_STDCALL CSharpScript::_try_add_method_tramp(CSharpScript *p_scr, con
 	//         void Bar() {}
 	//     }
 	if (p_is_static) {
-		p_scr->static_method_trampolines.insert_new(method_key, p_trampoline);
+		collected_class_info->static_method_trampolines.insert_new(method_key, p_trampoline);
 	}
 }
 
 void GD_CLR_STDCALL CSharpScript::_try_add_property_tramp(CSharpScript *p_scr, const StringName *p_name, godotsharp::PropertyGetterTrampoline p_getter_trampoline, godotsharp::PropertySetterTrampoline p_setter_trampoline) {
 	DEV_ASSERT(p_getter_trampoline.function_pointer != nullptr || p_setter_trampoline.function_pointer != nullptr);
 
-	PropertyTrampolines *found = p_scr->property_trampolines.getptr(*p_name);
+	PropertyTrampolines *found = collected_class_info->property_trampolines.getptr(*p_name);
 	if (found) {
 		// Could not have added an entry where both are null.
 		DEV_ASSERT(found->getter.function_pointer != nullptr || found->setter.function_pointer != nullptr);
@@ -2449,29 +2451,34 @@ void GD_CLR_STDCALL CSharpScript::_try_add_property_tramp(CSharpScript *p_scr, c
 			found->setter = p_setter_trampoline;
 		}
 	} else {
-		p_scr->property_trampolines.insert_new(*p_name, { p_getter_trampoline, p_setter_trampoline });
+		collected_class_info->property_trampolines.insert_new(*p_name, { p_getter_trampoline, p_setter_trampoline });
 	}
 }
 
 void GD_CLR_STDCALL CSharpScript::_try_add_raise_signal_tramp(CSharpScript *p_scr, const StringName *p_name, int32_t p_argc, godotsharp::RaiseSignalTrampoline p_trampoline) {
 	SignalKey signal_key{ *p_name, p_argc };
-	if (!p_scr->raise_signal_trampolines.has(signal_key)) {
-		p_scr->raise_signal_trampolines.insert_new(signal_key, p_trampoline);
+	if (!collected_class_info->raise_signal_trampolines.has(signal_key)) {
+		collected_class_info->raise_signal_trampolines.insert_new(signal_key, p_trampoline);
 	}
 }
 
 // Extract information about the script using the mono class.
-void CSharpScript::update_script_class_info(Ref<CSharpScript> p_script) {
-	p_script->static_method_trampolines.clear();
-	p_script->method_trampolines.clear();
-	p_script->property_trampolines.clear();
-	p_script->raise_signal_trampolines.clear();
+// Returns whether it was this call that loaded it. If not, another thread did meanwhile.
+bool CSharpScript::_load_class_info() {
+	for (const ClassInfo *E = collected_class_info; E; E = E->outer) {
+		if (E->script == this) {
+			return false; // Something this script needs refers back to it.
+		}
+	}
+
+	ClassInfo info;
+	info.script = this;
+	info.outer = collected_class_info;
+	collected_class_info = &info;
 
 	GDMonoCache::managed_callbacks.ScriptManagerBridge_UpdateScriptTrampolines(
-			p_script.ptr(), &p_script->should_fallback_to_legacy_trampolines,
+			this, &info.should_fallback_to_legacy_trampolines,
 			&_try_add_method_tramp, &_try_add_property_tramp, &_try_add_raise_signal_tramp);
-
-	TypeInfo type_info;
 
 	// TODO: Use GDExtension godot_dictionary
 	Array methods_array;
@@ -2481,21 +2488,15 @@ void CSharpScript::update_script_class_info(Ref<CSharpScript> p_script) {
 	Dictionary signals_dict;
 	signals_dict.~Dictionary();
 
-	Ref<CSharpScript> base_script;
 	GDMonoCache::managed_callbacks.ScriptManagerBridge_UpdateScriptClassInfo(
-			p_script.ptr(), &type_info,
-			&methods_array, &rpc_functions_dict, &signals_dict, &base_script);
+			this, &info.type_info,
+			&methods_array, &rpc_functions_dict, &signals_dict, &info.base_script);
 
-	p_script->type_info = type_info;
-
-	p_script->rpc_config.clear();
-	p_script->rpc_config = rpc_functions_dict;
+	info.rpc_config = rpc_functions_dict;
 
 	// Methods
 
-	p_script->methods.clear();
-
-	p_script->methods.resize(methods_array.size());
+	info.methods.resize(methods_array.size());
 	int push_index = 0;
 
 	for (int i = 0; i < methods_array.size(); i++) {
@@ -2524,17 +2525,15 @@ void CSharpScript::update_script_class_info(Ref<CSharpScript> p_script) {
 
 		mi.flags = (uint32_t)method_info_dict["flags"];
 
-		p_script->methods.set(push_index++, CSharpMethodInfo{ name, mi });
+		info.methods.set(push_index++, CSharpMethodInfo{ name, mi });
 	}
 
 	// Event signals
 
 	// Performance is not critical here as this will be replaced with source generators.
 
-	p_script->event_signals.clear();
-
 	// Sigh... can't we just have capacity?
-	p_script->event_signals.resize(signals_dict.size());
+	info.event_signals.resize(signals_dict.size());
 	push_index = 0;
 
 	for (const Variant *s = signals_dict.next(nullptr); s != nullptr; s = signals_dict.next(s)) {
@@ -2557,10 +2556,50 @@ void CSharpScript::update_script_class_info(Ref<CSharpScript> p_script) {
 			mi.arguments.push_back(arg_info);
 		}
 
-		p_script->event_signals.set(push_index++, EventSignalInfo{ name, mi });
+		info.event_signals.set(push_index++, EventSignalInfo{ name, mi });
 	}
 
-	p_script->base_script = base_script;
+	if (GDMonoCache::godot_api_cache_updated) {
+		GDMonoCache::managed_callbacks.ScriptManagerBridge_GetPropertyInfoList(this, &_add_property_info_list_callback);
+	}
+
+	collected_class_info = info.outer;
+
+	MutexLock lock(class_info_mutex);
+
+	if (!reload_invalidated) {
+		return false;
+	}
+
+#ifdef TOOLS_ENABLED
+	if (!info.exported_members_cache.is_empty()) {
+		info.exported_members_cache.front()->get().hint_string = get_path();
+	}
+#endif
+
+	// Swapped, so what the script had is destroyed after unlocking.
+	SWAP(type_info, info.type_info);
+	SWAP(base_script, info.base_script);
+	SWAP(rpc_config, info.rpc_config);
+	SWAP(event_signals, info.event_signals);
+	SWAP(methods, info.methods);
+	SWAP(static_method_trampolines, info.static_method_trampolines);
+	SWAP(method_trampolines, info.method_trampolines);
+	SWAP(property_trampolines, info.property_trampolines);
+	SWAP(raise_signal_trampolines, info.raise_signal_trampolines);
+	should_fallback_to_legacy_trampolines = info.should_fallback_to_legacy_trampolines;
+	SWAP(member_info, info.member_info);
+#ifdef TOOLS_ENABLED
+	SWAP(exported_members_cache, info.exported_members_cache);
+#endif
+#if defined(TOOLS_ENABLED) || defined(DEBUG_ENABLED)
+	SWAP(exported_members_names, info.exported_members_names);
+#endif
+
+	valid = true;
+	reload_invalidated = false;
+
+	return true;
 }
 
 bool CSharpScript::can_instantiate() const {
@@ -2851,18 +2890,15 @@ Error CSharpScript::reload(bool p_keep_state) {
 
 	// In the case of C#, reload doesn't really do any script reloading.
 	// That's done separately via domain reloading.
-	reload_invalidated = false;
-
 	String script_path = get_path();
 
-	valid = GDMonoCache::managed_callbacks.ScriptManagerBridge_AddScriptBridge(this, &script_path);
-
-	if (valid) {
+	if (!GDMonoCache::managed_callbacks.ScriptManagerBridge_AddScriptBridge(this, &script_path)) {
+		valid = false;
+		reload_invalidated = false;
+	} else if (_load_class_info()) {
 #ifdef DEBUG_ENABLED
 		print_verbose("Found class for script " + get_path());
 #endif // DEBUG_ENABLED
-
-		update_script_class_info(this);
 
 		_update_exports();
 
@@ -2885,6 +2921,7 @@ ScriptLanguage *CSharpScript::get_language() const {
 
 bool CSharpScript::get_property_default_value(const StringName &p_property, Variant &r_value) const {
 #ifdef TOOLS_ENABLED
+	MutexLock lock(class_info_mutex);
 
 	HashMap<StringName, Variant>::ConstIterator E = exported_members_defval_cache.find(p_property);
 	if (E) {
@@ -2977,6 +3014,8 @@ StringName CSharpScript::get_global_name() const {
 
 void CSharpScript::get_script_property_list(List<PropertyInfo> *r_list) const {
 #ifdef TOOLS_ENABLED
+	MutexLock lock(class_info_mutex);
+
 	const CSharpScript *top = this;
 	while (top != nullptr) {
 		for (const PropertyInfo &E : top->exported_members_cache) {
@@ -3013,13 +3052,21 @@ const Variant CSharpScript::get_rpc_config() const {
 }
 
 Error CSharpScript::load_source_code(const String &p_path) {
-	Error ferr = read_all_file_utf8(p_path, source);
+	String text;
+	Error ferr = read_all_file_utf8(p_path, text);
 
 	ERR_FAIL_COND_V_MSG(ferr != OK, ferr,
 			ferr == ERR_INVALID_DATA
 					? "Script '" + p_path + "' contains invalid unicode (UTF-8), so it was not loaded."
 											" Please ensure that scripts are saved in valid UTF-8 unicode."
 					: "Failed to read file: '" + p_path + "'.");
+
+	{
+		MutexLock lock(class_info_mutex);
+		if (source != text) {
+			source = text;
+		}
+	}
 
 #ifdef TOOLS_ENABLED
 	source_changed_cache = true;

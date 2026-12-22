@@ -38,6 +38,8 @@
 #include "core/templates/rb_map.h"
 #include "core/templates/self_list.h"
 
+#include <atomic>
+
 #ifdef TOOLS_ENABLED
 #include "core/object/editor_language.h"
 #include "editor/plugins/editor_plugin.h"
@@ -149,13 +151,13 @@ private:
 	 * Scripts are valid when the corresponding C# class is found and used
 	 * to extract the script info using the [update_script_class_info] method.
 	 */
-	bool valid = false;
+	std::atomic<bool> valid = false;
 	/**
 	 * Scripts extract info from the C# class in the reload methods but,
 	 * if the reload is not invalidated, then the current extracted info
 	 * is still valid and there's no need to reload again.
 	 */
-	bool reload_invalidated = false;
+	std::atomic<bool> reload_invalidated = false;
 
 	/**
 	 * Base script that this script derives from, or null if it derives from a
@@ -245,7 +247,7 @@ private:
 	HashSet<PlaceHolderScriptInstance *> placeholders;
 	bool source_changed_cache = false;
 	bool placeholder_fallback_enabled = false;
-	bool exports_invalidated = true;
+	std::atomic<bool> exports_invalidated = true;
 	void _update_exports_values(HashMap<StringName, Variant> &values, List<PropertyInfo> &propnames);
 	void _placeholder_erased(PlaceHolderScriptInstance *p_placeholder) override;
 #endif
@@ -255,6 +257,41 @@ private:
 #endif
 
 	HashMap<StringName, PropertyInfo> member_info;
+
+	/// What a script reads from its C# class. Several threads may be loading the same script, so each
+	/// of them collects this on its own and only the first one to finish moves it into the script.
+	struct ClassInfo {
+		CSharpScript *script = nullptr;
+		ClassInfo *outer = nullptr; // The one this thread was collecting already, if any.
+
+		TypeInfo type_info;
+		Ref<CSharpScript> base_script;
+		Dictionary rpc_config;
+		Vector<EventSignalInfo> event_signals;
+		Vector<CSharpMethodInfo> methods;
+
+		AHashMap<MethodKey, godotsharp::MethodTrampoline> static_method_trampolines;
+		AHashMap<MethodKey, godotsharp::MethodTrampoline> method_trampolines;
+		AHashMap<StringName, PropertyTrampolines> property_trampolines;
+		AHashMap<SignalKey, godotsharp::RaiseSignalTrampoline> raise_signal_trampolines;
+		bool should_fallback_to_legacy_trampolines = true;
+
+		HashMap<StringName, PropertyInfo> member_info;
+#ifdef TOOLS_ENABLED
+		List<PropertyInfo> exported_members_cache;
+#endif
+#if defined(TOOLS_ENABLED) || defined(DEBUG_ENABLED)
+		HashSet<StringName> exported_members_names;
+#endif
+	};
+
+	static thread_local ClassInfo *collected_class_info;
+#ifdef TOOLS_ENABLED
+	static thread_local HashMap<StringName, Variant> *collected_default_values;
+#endif
+
+	/// Held to move collected info into a script, and to read what can still change afterwards. Never while calling C#.
+	static Mutex class_info_mutex;
 
 	void _clear();
 
@@ -272,7 +309,7 @@ private:
 	static void GD_CLR_STDCALL _try_add_raise_signal_tramp(CSharpScript *p_scr, const StringName *p_name, int32_t p_argc, godotsharp::RaiseSignalTrampoline p_trampoline);
 
 	// Do not use unless you know what you are doing
-	static void update_script_class_info(Ref<CSharpScript> p_script);
+	bool _load_class_info();
 
 	void _get_script_signal_list(List<MethodInfo> *r_signals, bool p_include_base) const;
 
@@ -291,7 +328,7 @@ protected:
 #endif
 
 public:
-	static void reload_registered_script(Ref<CSharpScript> p_script);
+	static void reload_registered_script(CSharpScript *p_script);
 
 	bool can_instantiate() const override;
 	StringName get_instance_base_type() const override;

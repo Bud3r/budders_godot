@@ -77,6 +77,7 @@
 #include "core/math/random_number_generator.h"
 #include "core/math/triangle_mesh.h"
 #include "core/object/class_db.h"
+#include "core/object/parallel_batch.h"
 #include "core/object/script_backtrace.h"
 #include "core/object/script_language_extension.h"
 #include "core/object/undo_redo.h"
@@ -425,6 +426,7 @@ void unregister_core_types() {
 
 	// Destroy singletons in reverse order to ensure dependencies are not broken.
 
+	ParallelBatch::reap(); // Its last batches have no next one to clean up after them.
 	memdelete(worker_thread_pool);
 
 	memdelete(_engine_debugger);

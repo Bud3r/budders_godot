@@ -176,7 +176,7 @@ int AudioStreamPlaybackOggVorbis::_mix_frames_vorbis(AudioFrame *p_buffer, int p
 		have_samples_left = false;
 	}
 
-	if (info.channels > 1) {
+	if (headers->info.channels > 1) {
 		for (int frame = 0; frame < frames; frame++) {
 			p_buffer[frame].left = pcm[0][frame];
 			p_buffer[frame].right = pcm[1][frame];
@@ -196,16 +196,20 @@ float AudioStreamPlaybackOggVorbis::get_stream_sampling_rate() {
 }
 
 bool AudioStreamPlaybackOggVorbis::_alloc_vorbis() {
-	vorbis_info_init(&info);
-	info_is_allocated = true;
-	vorbis_comment_init(&comment);
-	comment_is_allocated = true;
-
 	ERR_FAIL_COND_V(vorbis_data.is_null(), false);
 	vorbis_data_playback = vorbis_data->instantiate_playback();
 
 	ogg_packet *packet;
 	int err;
+
+	// The first playback also builds the decoding tables, in vorbis_synthesis_init().
+	MutexLock lock(vorbis_stream->headers_mutex);
+	const bool parse = vorbis_stream->headers.is_null();
+	if (parse) {
+		headers.instantiate();
+	} else {
+		headers = vorbis_stream->headers;
+	}
 
 	for (int i = 0; i < 3; i++) {
 		if (!vorbis_data_playback->next_ogg_packet(&packet)) {
@@ -213,13 +217,16 @@ bool AudioStreamPlaybackOggVorbis::_alloc_vorbis() {
 			return false;
 		}
 
-		err = vorbis_synthesis_headerin(&info, &comment, packet);
-		ERR_FAIL_COND_V_MSG(err != 0, false, "Error parsing header");
+		if (parse) {
+			err = vorbis_synthesis_headerin(&headers->info, &headers->comment, packet);
+			ERR_FAIL_COND_V_MSG(err != 0, false, "Error parsing header");
+		}
 	}
 
-	err = vorbis_synthesis_init(&dsp_state, &info);
+	err = vorbis_synthesis_init(&dsp_state, &headers->info);
 	ERR_FAIL_COND_V_MSG(err != 0, false, "Error initializing dsp state");
 	dsp_state_is_allocated = true;
+	vorbis_stream->headers = headers;
 
 	err = vorbis_block_init(&dsp_state, &block);
 	ERR_FAIL_COND_V_MSG(err != 0, false, "Error initializing block");
@@ -403,12 +410,6 @@ AudioStreamPlaybackOggVorbis::~AudioStreamPlaybackOggVorbis() {
 	if (dsp_state_is_allocated) {
 		vorbis_dsp_clear(&dsp_state);
 	}
-	if (comment_is_allocated) {
-		vorbis_comment_clear(&comment);
-	}
-	if (info_is_allocated) {
-		vorbis_info_clear(&info);
-	}
 }
 
 Ref<AudioStreamPlayback> AudioStreamOggVorbis::instantiate_playback() {
@@ -487,6 +488,10 @@ void AudioStreamOggVorbis::maybe_update_info() {
 
 void AudioStreamOggVorbis::set_packet_sequence(Ref<OggPacketSequence> p_packet_sequence) {
 	packet_sequence = p_packet_sequence;
+	{
+		MutexLock lock(headers_mutex);
+		headers.unref();
+	}
 	if (packet_sequence.is_valid()) {
 		maybe_update_info();
 	}

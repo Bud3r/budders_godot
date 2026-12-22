@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include "core/object/ref_counted.h"
+#include "core/os/mutex.h"
 #include "core/variant/variant.h"
 #include "scene/resources/audio/audio_stream.h"
 
@@ -38,6 +40,25 @@
 #include <vorbis/codec.h>
 
 class AudioStreamOggVorbis;
+
+// What the header packets of a stream say, with the decoding tables built from it. Making these is most
+// of the cost of starting a sound and decoding only reads them, so every playback of a stream shares them.
+class VorbisStreamHeaders : public RefCounted {
+	GDSOFTCLASS(VorbisStreamHeaders, RefCounted);
+
+public:
+	vorbis_info info;
+	vorbis_comment comment;
+
+	VorbisStreamHeaders() {
+		vorbis_info_init(&info);
+		vorbis_comment_init(&comment);
+	}
+	~VorbisStreamHeaders() {
+		vorbis_comment_clear(&comment);
+		vorbis_info_clear(&info);
+	}
+};
 
 class AudioStreamPlaybackOggVorbis : public AudioStreamPlaybackResampled {
 	GDCLASS(AudioStreamPlaybackOggVorbis, AudioStreamPlaybackResampled);
@@ -54,13 +75,10 @@ class AudioStreamPlaybackOggVorbis : public AudioStreamPlaybackResampled {
 	AudioFrame loop_fade[FADE_SIZE];
 	int loop_fade_remaining = FADE_SIZE;
 
-	vorbis_info info;
-	vorbis_comment comment;
+	Ref<VorbisStreamHeaders> headers;
 	vorbis_dsp_state dsp_state;
 	vorbis_block block;
 
-	bool info_is_allocated = false;
-	bool comment_is_allocated = false;
 	bool dsp_state_is_allocated = false;
 	bool block_is_allocated = false;
 
@@ -129,6 +147,9 @@ class AudioStreamOggVorbis : public AudioStream {
 	void maybe_update_info();
 
 	Ref<OggPacketSequence> packet_sequence;
+
+	Mutex headers_mutex;
+	Ref<VorbisStreamHeaders> headers;
 
 	double bpm = 0;
 	int beat_count = 0;

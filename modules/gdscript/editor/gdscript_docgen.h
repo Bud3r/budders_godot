@@ -36,8 +36,6 @@ class GDScriptDocGen {
 	using GDP = GDScriptParser;
 	using DataType = GDP::DataType;
 
-	static HashMap<String, String> singletons; // Script path to singleton name.
-
 	static String _get_script_name(const String &p_path);
 	static String _get_class_name(const GDP::ClassNode &p_class);
 	static String _get_gdscript_name(const GDScript *p_script);

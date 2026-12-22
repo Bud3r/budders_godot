@@ -35,12 +35,16 @@
 #include "core/config/project_settings.h"
 #include "core/doc_data.h"
 
-HashMap<String, String> GDScriptDocGen::singletons;
-
 String GDScriptDocGen::_get_script_name(const String &p_path) {
-	const HashMap<String, String>::ConstIterator E = singletons.find(p_path);
-	if (E) {
-		return E->value;
+	// Scripts can be reloaded on several resource loading threads at once, so this must not go through shared state.
+	String singleton_name;
+	for (const KeyValue<StringName, ProjectSettings::AutoloadInfo> &E : ProjectSettings::get_singleton()->get_autoload_list()) {
+		if (E.value.is_singleton && E.value.path == p_path) {
+			singleton_name = E.key;
+		}
+	}
+	if (!singleton_name.is_empty()) {
+		return singleton_name;
 	}
 	return p_path.trim_prefix("res://").quote();
 }
@@ -597,22 +601,10 @@ void GDScriptDocGen::_generate_docs(GDScript *p_script, const GDP::ClassNode *p_
 }
 
 void GDScriptDocGen::generate_docs(GDScript *p_script, const GDP::ClassNode *p_class) {
-	for (const KeyValue<StringName, ProjectSettings::AutoloadInfo> &E : ProjectSettings::get_singleton()->get_autoload_list()) {
-		if (E.value.is_singleton) {
-			singletons[E.value.path] = E.key;
-		}
-	}
 	_generate_docs(p_script, p_class);
-	singletons.clear();
 }
 
 // This method is needed for the editor, since during autocompletion the script is not compiled, only analyzed.
 void GDScriptDocGen::doctype_from_datatype(const DataType &p_datatype, String &r_type, String &r_enum, bool p_is_return) {
-	for (const KeyValue<StringName, ProjectSettings::AutoloadInfo> &E : ProjectSettings::get_singleton()->get_autoload_list()) {
-		if (E.value.is_singleton) {
-			singletons[E.value.path] = E.key;
-		}
-	}
 	_doctype_from_datatype(p_datatype, r_type, r_enum, p_is_return);
-	singletons.clear();
 }

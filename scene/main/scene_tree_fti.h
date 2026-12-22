@@ -30,12 +30,13 @@
 
 #pragma once
 
+#include "core/math/transform_3d.h"
 #include "core/os/mutex.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/rid.h"
 
 class Node3D;
 class Node;
-struct Transform3D;
 class SceneTreeFTITests;
 
 #ifdef DEV_ENABLED
@@ -104,6 +105,12 @@ class SceneTreeFTI {
 		// Whether we are in physics ticks, or in a frame.
 		bool in_frame = false;
 
+		// Interpolated instance transforms gathered during a traversal,
+		// sent to the RenderingServer as a single command.
+		bool batching_instances = false;
+		LocalVector<RID> instance_batch;
+		LocalVector<Transform3D> instance_batch_xforms;
+
 		// Updating at the start of the frame, or the end on second pass.
 		bool frame_start = true;
 
@@ -164,6 +171,16 @@ public:
 	void set_enabled(Node *p_root, bool p_enabled);
 	bool is_enabled() const { return data.enabled; }
 	bool is_in_frame() const { return data.in_frame; }
+
+	// Returns false outside a traversal, the caller then has to send the transform itself.
+	bool batch_instance_transform(RID p_instance, const Transform3D &p_xform) {
+		if (!data.batching_instances) {
+			return false;
+		}
+		data.instance_batch.push_back(p_instance);
+		data.instance_batch_xforms.push_back(p_xform);
+		return true;
+	}
 
 	void set_debug_next_frame() { data.periodic_debug_log = true; }
 

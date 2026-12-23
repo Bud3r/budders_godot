@@ -234,7 +234,12 @@ private:
 
 	static HashMap<String, ThreadLoadTask> thread_load_tasks;
 	static HashMap<int, String> thread_waiting_on;
-	static LocalVector<int> yielders;
+	struct Yielder {
+		int thread_index = -1;
+		int64_t task_id = -1;
+		bool operator==(const Yielder &p_other) const { return task_id == p_other.task_id; }
+	};
+	static LocalVector<Yielder> yielders;
 	static bool cleaning_tasks;
 
 	static HashMap<String, LoadToken *> user_load_tokens;

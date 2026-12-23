@@ -481,6 +481,13 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 						load_task.thread_index = thread_index;
 						thread_waiting_on.erase(thread_index);
 						wait = false;
+					} else {
+						// That thread may have started to yield before the cycle was complete.
+						for (const Yielder &yielder : yielders) {
+							if (yielder.thread_index == lowest_waiting) {
+								WorkerThreadPool::get_singleton()->notify_yield_over(yielder.task_id);
+							}
+						}
 					}
 				}
 			} else {
@@ -493,7 +500,7 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 			if (should_yield) {
 				// We need to make sure we yield on our actual current task. If we are
 				// waiting we are certainly not the the task being ran.
-				yielders.push_back(WorkerThreadPool::get_singleton()->get_caller_task_id());
+				yielders.push_back({ thread_index, WorkerThreadPool::get_singleton()->get_caller_task_id() });
 			}
 
 			thread_load_mutex.unlock();
@@ -509,7 +516,7 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 				load_nesting = load_nesting_backup;
 
 				thread_load_mutex.lock();
-				yielders.erase(WorkerThreadPool::get_singleton()->get_caller_task_id());
+				yielders.erase({ thread_index, WorkerThreadPool::get_singleton()->get_caller_task_id() });
 				status = load_task.status;
 				thread_load_mutex.unlock();
 			} else if (wait) {
@@ -695,11 +702,11 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 		thread_waiting_on[thread_index] = thread_waiting_on_backup;
 	}
 
-	for (int tid : yielders) {
+	for (const Yielder &yielder : yielders) {
 		// Thundering herd, but not really an issue in practice. The
 		// number of threads in the WorkerThreadPool is bound and
 		// low.
-		WorkerThreadPool::get_singleton()->notify_yield_over(tid);
+		WorkerThreadPool::get_singleton()->notify_yield_over(yielder.task_id);
 	}
 
 	thread_load_mutex.unlock();
@@ -1633,8 +1640,8 @@ void ResourceLoader::clear_thread_load_tasks() {
 
 	while (true) {
 		bool none_running = true;
-		for (int tid : yielders) {
-			WorkerThreadPool::get_singleton()->notify_yield_over(tid);
+		for (const Yielder &yielder : yielders) {
+			WorkerThreadPool::get_singleton()->notify_yield_over(yielder.task_id);
 		}
 		if (thread_load_tasks.size()) {
 			for (KeyValue<String, ResourceLoader::ThreadLoadTask> &E : thread_load_tasks) {
@@ -1836,7 +1843,7 @@ thread_local SafeBinaryMutex<ResourceLoader::BINARY_MUTEX_TAG>::TLSData SafeBina
 SafeBinaryMutex<ResourceLoader::BINARY_MUTEX_TAG> ResourceLoader::thread_load_mutex;
 HashMap<String, ResourceLoader::ThreadLoadTask> ResourceLoader::thread_load_tasks;
 HashMap<int, String> ResourceLoader::thread_waiting_on;
-LocalVector<int> ResourceLoader::yielders;
+LocalVector<ResourceLoader::Yielder> ResourceLoader::yielders;
 
 bool ResourceLoader::cleaning_tasks = false;
 

@@ -455,6 +455,18 @@ Error WorkerThreadPool::wait_for_task_completion(TaskID p_task_id) {
 			task_allocator.free(task);
 		}
 	} else {
+		// This thread can't run the task itself, and the slots for low priority tasks may all be held by
+		// tasks blocked on this very thread (e.g., resource loads in synced calls to the render thread,
+		// while that one awaits a pipeline). So, don't let the task wait for a slot.
+		for (SelfList<Task> *E = low_priority_task_queue.first(); E; E = E->next()) {
+			if (E->self() == task) {
+				low_priority_task_queue.remove(E);
+				task->low_priority = false;
+				task_queue.add_last(E);
+				_notify_threads(nullptr, 1, 0);
+				break;
+			}
+		}
 		task_mutex.unlock();
 		task->done_semaphore.wait();
 		task_mutex.lock();

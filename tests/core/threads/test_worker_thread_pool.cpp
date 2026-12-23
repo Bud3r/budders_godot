@@ -236,4 +236,43 @@ TEST_CASE("[WorkerThreadPool] A task yielding inside another yielding task leave
 	}
 }
 
+static SafeFlag awaited_task_done;
+static void static_awaited_task(void *p_arg) {
+	awaited_task_done.set();
+}
+static void static_await_from_outside(void *p_arg) {
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(*(WorkerThreadPool::TaskID *)p_arg);
+}
+
+TEST_CASE("[WorkerThreadPool] A low priority task awaited from outside the pool doesn't need a free low priority slot") {
+	exit.clear();
+	awaited_task_done.clear();
+	counter.clear();
+	counter.resize(3);
+
+	// Hold all the low priority slots until the awaited task is done, as loads blocked on the awaiting thread do.
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	LocalVector<WorkerThreadPool::TaskID> busy;
+	for (int i = 0; i < pool->get_thread_count(); i++) {
+		busy.push_back(pool->add_native_task(static_counted_busy_task, nullptr, false));
+	}
+	while (counter[2].get() == 0) {
+		OS::get_singleton()->delay_usec(1);
+	}
+
+	WorkerThreadPool::TaskID awaited = pool->add_native_task(static_awaited_task, nullptr, false);
+	Thread outside;
+	outside.start(static_await_from_outside, &awaited);
+	for (int i = 0; i < 2000 && !awaited_task_done.is_set(); i++) {
+		OS::get_singleton()->delay_usec(1000);
+	}
+	CHECK_MESSAGE(awaited_task_done.is_set(), "The awaited task should have run while the low priority slots were taken.");
+
+	exit.set(); // Don't hang when the check failed.
+	outside.wait_to_finish();
+	for (WorkerThreadPool::TaskID task : busy) {
+		pool->wait_for_task_completion(task);
+	}
+}
+
 } // namespace TestWorkerThreadPool

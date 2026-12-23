@@ -30,7 +30,6 @@
 
 #pragma once
 
-#include "core/object/worker_thread_pool.h"
 #include "core/os/thread.h"
 #include "core/templates/command_queue_mt.h"
 #include "core/templates/hash_map.h"
@@ -86,13 +85,13 @@ class RenderingServerDefault : public RenderingServer {
 	mutable CommandQueueMT command_queue;
 
 	Thread::ID server_thread = Thread::MAIN_ID;
-	WorkerThreadPool::TaskID server_task_id = WorkerThreadPool::INVALID_TASK_ID;
+	Thread render_thread;
 	bool exit = false;
 	bool create_thread = false;
 
-	void _assign_mt_ids(WorkerThreadPool::TaskID p_pump_task_id);
 	void _thread_exit();
 	void _thread_loop();
+	static void _thread_loop(void *p_user);
 
 	void _draw(bool p_swap_buffers, double frame_step);
 	void _run_post_draw_steps();
@@ -102,6 +101,18 @@ class RenderingServerDefault : public RenderingServer {
 	void _free(RID p_rid);
 
 	void _call_on_render_thread(const Callable &p_callable);
+
+	// The caller may write to its image again before the server thread has read it (font glyph pages, images
+	// updated every frame). The pixels are shared until then, so this copies nothing by itself.
+	static Ref<Image> _snapshot_image(const Ref<Image> &p_image) {
+		if (p_image.is_null()) {
+			return p_image;
+		}
+		Ref<Image> snapshot;
+		snapshot.instantiate();
+		snapshot->copy_internals_from(p_image);
+		return snapshot;
+	}
 
 	void _set_physics_interpolation_enabled(bool p_enabled);
 	void _tick();
@@ -247,8 +258,29 @@ public:
 	}
 
 	//these go through command queue if they are in another thread
-	FUNC3(texture_2d_update, RID, const Ref<Image> &, int)
-	FUNC2(texture_3d_update, RID, const Vector<Ref<Image>> &)
+	virtual void texture_2d_update(RID p_texture, const Ref<Image> &p_image, int p_layer) override {
+		WRITE_ACTION
+		if (ASYNC_COND_PUSH) {
+			command_queue.push(server_name, &ServerName::texture_2d_update, p_texture, _snapshot_image(p_image), p_layer);
+		} else {
+			command_queue.flush_if_pending();
+			server_name->texture_2d_update(p_texture, p_image, p_layer);
+		}
+	}
+	virtual void texture_3d_update(RID p_texture, const Vector<Ref<Image>> &p_data) override {
+		WRITE_ACTION
+		if (ASYNC_COND_PUSH) {
+			Vector<Ref<Image>> snapshots;
+			snapshots.reserve(p_data.size());
+			for (const Ref<Image> &image : p_data) {
+				snapshots.push_back(_snapshot_image(image));
+			}
+			command_queue.push(server_name, &ServerName::texture_3d_update, p_texture, snapshots);
+		} else {
+			command_queue.flush_if_pending();
+			server_name->texture_3d_update(p_texture, p_data);
+		}
+	}
 	FUNC4(texture_external_update, RID, int, int, uint64_t)
 	FUNC2(texture_proxy_update, RID, RID)
 
@@ -284,7 +316,7 @@ public:
 
 	FUNC1RC(Image::Format, texture_get_format, RID)
 
-	FUNC1(texture_debug_usage, List<RenderingServerTypes::TextureInfo> *)
+	FUNC1S(texture_debug_usage, List<RenderingServerTypes::TextureInfo> *)
 
 	FUNC2(texture_set_force_redraw_if_visible, RID, bool)
 	FUNCRIDTEX2(texture_rd, const RID &, const RSE::TextureLayeredType)
@@ -456,7 +488,7 @@ public:
 	FUNC2RC(RID, mesh_surface_get_skin_buffer_rd_rid, RID, int)
 	FUNC2RC(RID, mesh_surface_get_index_buffer_rd_rid, RID, int)
 
-	FUNC1(mesh_debug_usage, List<RenderingServerTypes::MeshInfo> *)
+	FUNC1S(mesh_debug_usage, List<RenderingServerTypes::MeshInfo> *)
 
 	/* MULTIMESH API */
 

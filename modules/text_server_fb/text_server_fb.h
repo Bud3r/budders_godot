@@ -37,6 +37,7 @@
 
 #include "core/extension/ext_wrappers.gen.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
 #include "core/templates/safe_refcount.h"
 #include "scene/resources/image_texture.h"
@@ -123,6 +124,7 @@ class TextServerFallback : public TextServerExtension {
 		Ref<Image> image;
 		Ref<ImageTexture> texture;
 		bool dirty = true;
+		bool upload_queued = false;
 
 		List<Shelf> shelves;
 
@@ -456,6 +458,19 @@ class TextServerFallback : public TextServerExtension {
 	mutable RID_PtrOwner<FontFallbackLinkedVariation> font_var_owner;
 	mutable RID_PtrOwner<FontFallback> font_owner;
 	mutable RID_PtrOwner<ShapedTextDataFallback> shaped_owner{ 65536, 1048576 };
+
+	// Changed pages are uploaded once, right before the next frame is drawn, however many glyphs were added to them.
+	struct QueuedFontPage {
+		RID font;
+		Vector2i size;
+		int32_t page_index = 0;
+	};
+	mutable Mutex queued_font_pages_mutex;
+	mutable LocalVector<QueuedFontPage> queued_font_pages;
+
+	static void _upload_font_page(FontFallback *p_font_data, ShelfPackTexture &p_page);
+	void _update_font_page(const RID &p_font_rid, FontFallback *p_font_data, FontForSizeFallback *p_font_size, const Vector2i &p_size, int32_t p_page_index, bool p_fix_edge) const;
+	void _upload_queued_font_pages();
 
 	_FORCE_INLINE_ FontFallback *_get_font_data(const RID &p_font_rid) const {
 		RID rid = p_font_rid;

@@ -102,6 +102,18 @@ class RenderingServerDefault : public RenderingServer {
 
 	void _call_on_render_thread(const Callable &p_callable);
 
+	// The caller may write to its image again before the server thread has read it (font glyph pages, images
+	// updated every frame). The pixels are shared until then, so this copies nothing by itself.
+	static Ref<Image> _snapshot_image(const Ref<Image> &p_image) {
+		if (p_image.is_null()) {
+			return p_image;
+		}
+		Ref<Image> snapshot;
+		snapshot.instantiate();
+		snapshot->copy_internals_from(p_image);
+		return snapshot;
+	}
+
 	void _set_physics_interpolation_enabled(bool p_enabled);
 	void _tick();
 	void _pre_draw(bool p_will_draw);
@@ -246,8 +258,29 @@ public:
 	}
 
 	//these go through command queue if they are in another thread
-	FUNC3(texture_2d_update, RID, const Ref<Image> &, int)
-	FUNC2(texture_3d_update, RID, const Vector<Ref<Image>> &)
+	virtual void texture_2d_update(RID p_texture, const Ref<Image> &p_image, int p_layer) override {
+		WRITE_ACTION
+		if (ASYNC_COND_PUSH) {
+			command_queue.push(server_name, &ServerName::texture_2d_update, p_texture, _snapshot_image(p_image), p_layer);
+		} else {
+			command_queue.flush_if_pending();
+			server_name->texture_2d_update(p_texture, p_image, p_layer);
+		}
+	}
+	virtual void texture_3d_update(RID p_texture, const Vector<Ref<Image>> &p_data) override {
+		WRITE_ACTION
+		if (ASYNC_COND_PUSH) {
+			Vector<Ref<Image>> snapshots;
+			snapshots.reserve(p_data.size());
+			for (const Ref<Image> &image : p_data) {
+				snapshots.push_back(_snapshot_image(image));
+			}
+			command_queue.push(server_name, &ServerName::texture_3d_update, p_texture, snapshots);
+		} else {
+			command_queue.flush_if_pending();
+			server_name->texture_3d_update(p_texture, p_data);
+		}
+	}
 	FUNC4(texture_external_update, RID, int, int, uint64_t)
 	FUNC2(texture_proxy_update, RID, RID)
 

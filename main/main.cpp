@@ -5320,6 +5320,11 @@ void Main::cleanup(bool p_force) {
 
 	WorkerThreadPool::get_singleton()->exit_languages_threads();
 
+	if (rendering_server) {
+		// The render thread is not in the pool, and may still be running script callables.
+		RenderingServer::get_singleton()->sync();
+	}
+
 	ScriptServer::finish_languages();
 
 	if (rendering_server) {

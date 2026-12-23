@@ -39,6 +39,7 @@
 #include "core/os/os.h"
 #include "core/string/print_string.h"
 #include "core/string/translation_server.h"
+#include "servers/rendering/rendering_server.h"
 
 #include "modules/modules_enabled.gen.h" // For freetype, msdfgen, svg.
 
@@ -2475,6 +2476,68 @@ void TextServerFallback::_font_set_glyph_texture_idx(const RID &p_font_rid, cons
 	fgl.found = true;
 }
 
+void TextServerFallback::_upload_font_page(FontFallback *p_font_data, ShelfPackTexture &p_page) {
+	Ref<Image> img = p_page.image;
+	if (p_font_data->mipmaps && !img->has_mipmaps()) {
+		img = p_page.image->duplicate();
+		img->generate_mipmaps();
+	}
+	if (p_page.texture.is_null()) {
+		p_page.texture = ImageTexture::create_from_image(img);
+	} else {
+		p_page.texture->update(img);
+	}
+	p_page.dirty = false;
+}
+
+void TextServerFallback::_update_font_page(const RID &p_font_rid, FontFallback *p_font_data, FontForSizeFallback *p_font_size, const Vector2i &p_size, int32_t p_page_index, bool p_fix_edge) const {
+	ShelfPackTexture &page = p_font_size->textures.write[p_page_index];
+	if (p_fix_edge) {
+		// Same as the "fix alpha border" process option when importing SVGs
+		page.image->fix_alpha_edges();
+	}
+	if (p_fix_edge || page.texture.is_null()) {
+		_upload_font_page(p_font_data, page);
+		return;
+	}
+	if (page.upload_queued) {
+		return;
+	}
+	page.upload_queued = true;
+
+	FontFallbackLinkedVariation *fdv = font_var_owner.get_or_null(p_font_rid);
+	MutexLock lock(queued_font_pages_mutex);
+	// Connected exactly while the queue has pages.
+	if (queued_font_pages.is_empty()) {
+		RS::get_singleton()->connect(SNAME("frame_pre_draw"), callable_mp(const_cast<TextServerFallback *>(this), &TextServerFallback::_upload_queued_font_pages), CONNECT_ONE_SHOT);
+	}
+	queued_font_pages.push_back({ fdv ? fdv->base_font : p_font_rid, p_size, p_page_index });
+}
+
+void TextServerFallback::_upload_queued_font_pages() {
+	LocalVector<QueuedFontPage> pages;
+	{
+		MutexLock lock(queued_font_pages_mutex);
+		SWAP(pages, queued_font_pages);
+	}
+	for (const QueuedFontPage &queued : pages) {
+		FontFallback *fd = font_owner.get_or_null(queued.font);
+		if (!fd) {
+			continue;
+		}
+		MutexLock lock(fd->mutex);
+		FontForSizeFallback **ffsd = fd->cache.getptr(queued.size);
+		if (!ffsd || queued.page_index >= (*ffsd)->textures.size()) {
+			continue;
+		}
+		ShelfPackTexture &page = (*ffsd)->textures.write[queued.page_index];
+		page.upload_queued = false;
+		if (page.dirty && page.image.is_valid()) {
+			_upload_font_page(fd, page);
+		}
+	}
+}
+
 RID TextServerFallback::_font_get_glyph_texture_rid(const RID &p_font_rid, const Vector2i &p_size, int64_t p_glyph) const {
 	FontFallback *fd = _get_font_data(p_font_rid);
 	ERR_FAIL_NULL_V(fd, RID());
@@ -2502,22 +2565,7 @@ RID TextServerFallback::_font_get_glyph_texture_rid(const RID &p_font_rid, const
 
 	if (fgl.texture_idx != -1) {
 		if (ffsd->textures[fgl.texture_idx].dirty) {
-			ShelfPackTexture &tex = ffsd->textures.write[fgl.texture_idx];
-			Ref<Image> img = tex.image;
-			if (fgl.from_svg) {
-				// Same as the "fix alpha border" process option when importing SVGs
-				img->fix_alpha_edges();
-			}
-			if (fd->mipmaps && !img->has_mipmaps()) {
-				img = tex.image->duplicate();
-				img->generate_mipmaps();
-			}
-			if (tex.texture.is_null()) {
-				tex.texture = ImageTexture::create_from_image(img);
-			} else {
-				tex.texture->update(img);
-			}
-			tex.dirty = false;
+			_update_font_page(p_font_rid, fd, ffsd, size, fgl.texture_idx, false);
 		}
 		return ffsd->textures[fgl.texture_idx].texture->get_rid();
 	}
@@ -2552,22 +2600,7 @@ Size2 TextServerFallback::_font_get_glyph_texture_size(const RID &p_font_rid, co
 
 	if (fgl.texture_idx != -1) {
 		if (ffsd->textures[fgl.texture_idx].dirty) {
-			ShelfPackTexture &tex = ffsd->textures.write[fgl.texture_idx];
-			Ref<Image> img = tex.image;
-			if (fgl.from_svg) {
-				// Same as the "fix alpha border" process option when importing SVGs
-				img->fix_alpha_edges();
-			}
-			if (fd->mipmaps && !img->has_mipmaps()) {
-				img = tex.image->duplicate();
-				img->generate_mipmaps();
-			}
-			if (tex.texture.is_null()) {
-				tex.texture = ImageTexture::create_from_image(img);
-			} else {
-				tex.texture->update(img);
-			}
-			tex.dirty = false;
+			_update_font_page(p_font_rid, fd, ffsd, size, fgl.texture_idx, false);
 		}
 		return ffsd->textures[fgl.texture_idx].texture->get_size();
 	}
@@ -2983,22 +3016,7 @@ void TextServerFallback::_font_draw_glyph(const RID &p_font_rid, const RID &p_ca
 			}
 #endif
 			if (ffsd->textures[fgl.texture_idx].dirty) {
-				ShelfPackTexture &tex = ffsd->textures.write[fgl.texture_idx];
-				Ref<Image> img = tex.image;
-				if (fgl.from_svg) {
-					// Same as the "fix alpha border" process option when importing SVGs
-					img->fix_alpha_edges();
-				}
-				if (fd->mipmaps && !img->has_mipmaps()) {
-					img = tex.image->duplicate();
-					img->generate_mipmaps();
-				}
-				if (tex.texture.is_null()) {
-					tex.texture = ImageTexture::create_from_image(img);
-				} else {
-					tex.texture->update(img);
-				}
-				tex.dirty = false;
+				_update_font_page(p_font_rid, fd, ffsd, size, fgl.texture_idx, false);
 			}
 			if (fd->msdf) {
 				Point2 cpos = p_pos;
@@ -3126,18 +3144,7 @@ void TextServerFallback::_font_draw_glyph_outline(const RID &p_font_rid, const R
 			}
 #endif
 			if (ffsd->textures[fgl.texture_idx].dirty) {
-				ShelfPackTexture &tex = ffsd->textures.write[fgl.texture_idx];
-				Ref<Image> img = tex.image;
-				if (fd->mipmaps && !img->has_mipmaps()) {
-					img = tex.image->duplicate();
-					img->generate_mipmaps();
-				}
-				if (tex.texture.is_null()) {
-					tex.texture = ImageTexture::create_from_image(img);
-				} else {
-					tex.texture->update(img);
-				}
-				tex.dirty = false;
+				_update_font_page(p_font_rid, fd, ffsd, size, fgl.texture_idx, false);
 			}
 			if (fd->msdf) {
 				Point2 cpos = p_pos;

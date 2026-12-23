@@ -103,13 +103,20 @@ class SpinLock {
 
 public:
 	_ALWAYS_INLINE_ void lock() const {
+		int spins = 0;
 		while (true) {
 			bool expected = false;
 			if (locked.compare_exchange_weak(expected, true, std::memory_order_acquire, std::memory_order_relaxed)) {
 				break;
 			}
 			do {
-				_cpu_pause();
+				if (spins < 200) {
+					spins++;
+					_cpu_pause();
+				} else {
+					// The holder may have been paused, and be waiting for this very core.
+					Thread::yield();
+				}
 			} while (locked.load(std::memory_order_relaxed));
 		}
 	}

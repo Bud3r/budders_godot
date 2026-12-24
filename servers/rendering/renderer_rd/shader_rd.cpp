@@ -794,6 +794,11 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 	}
 #endif
 
+	// Only needed to create the shaders and to save them.
+	for (int variant_id : group_to_variant_map[p_group]) {
+		p_version->variant_data.write[variant_id] = Vector<uint8_t>();
+	}
+
 	p_version->valid = true;
 }
 

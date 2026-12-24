@@ -1230,6 +1230,8 @@ String GodotNavigationServer3D::get_baking_navigation_mesh_state_msg(Ref<Navigat
 
 COMMAND_1(free_rid, RID, p_object) {
 	if (map_owner.owns(p_object)) {
+		// Waits for the searches still running on a map.
+		RWLockWrite write_lock(map_search_rwlock);
 		NavMap3D *map = map_owner.get_or_null(p_object);
 
 		// Removes any assigned region
@@ -1452,10 +1454,18 @@ void GodotNavigationServer3D::query_path(const Ref<NavigationPathQueryParameters
 	ERR_FAIL_COND(p_query_parameters.is_null());
 	ERR_FAIL_COND(p_query_result.is_null());
 
-	NavMap3D *map = map_owner.get_or_null(p_query_parameters->get_map());
-	ERR_FAIL_NULL(map);
+	{
+		RWLockRead read_lock(map_search_rwlock);
+		NavMap3D *map = map_owner.get_or_null(p_query_parameters->get_map());
+		ERR_FAIL_NULL(map);
 
-	NavMeshQueries3D::map_query_path(map, p_query_parameters, p_query_result, p_callback);
+		NavMeshQueries3D::map_query_path(map, p_query_parameters, p_query_result, Callable());
+	}
+
+	// Outside of the lock, as the callback may search a path itself.
+	if (p_callback.is_valid()) {
+		NavMeshQueries3D::emit_callback(p_callback);
+	}
 }
 
 RID GodotNavigationServer3D::source_geometry_parser_create() {

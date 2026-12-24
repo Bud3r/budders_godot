@@ -36,6 +36,7 @@
 #include "../nav_obstacle_3d.h"
 #include "../nav_region_3d.h"
 
+#include "core/os/rw_lock.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid.h"
 #include "core/templates/rid_owner.h"
@@ -72,7 +73,10 @@ class GodotNavigationServer3D : public NavigationServer3D {
 	LocalVector<SetCommand3D *> commands;
 
 	mutable RID_Owner<NavLink3D> link_owner;
-	mutable RID_Owner<NavMap3D> map_owner;
+	// Thread-safe, as paths may be searched on any thread while maps come and go.
+	mutable RID_Owner<NavMap3D, true> map_owner;
+	/// Read while a path is searched, written while a map is freed.
+	RWLock map_search_rwlock;
 	mutable RID_Owner<NavRegion3D> region_owner;
 	mutable RID_Owner<NavAgent3D> agent_owner;
 	mutable RID_Owner<NavObstacle3D> obstacle_owner;

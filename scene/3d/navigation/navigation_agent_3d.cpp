@@ -123,6 +123,10 @@ void NavigationAgent3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_path_search_max_distance", "distance"), &NavigationAgent3D::set_path_search_max_distance);
 	ClassDB::bind_method(D_METHOD("get_path_search_max_distance"), &NavigationAgent3D::get_path_search_max_distance);
 
+	ClassDB::bind_method(D_METHOD("set_background_path_search", "enabled"), &NavigationAgent3D::set_background_path_search);
+	ClassDB::bind_method(D_METHOD("get_background_path_search"), &NavigationAgent3D::get_background_path_search);
+	ClassDB::bind_method(D_METHOD("is_path_search_pending"), &NavigationAgent3D::is_path_search_pending);
+
 	ClassDB::bind_method(D_METHOD("get_path_length"), &NavigationAgent3D::get_path_length);
 
 	ClassDB::bind_method(D_METHOD("get_next_path_position"), &NavigationAgent3D::get_next_path_position);
@@ -172,6 +176,7 @@ void NavigationAgent3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "path_return_max_radius", PROPERTY_HINT_RANGE, "0.0,100.0,0.001,or_greater,suffix:m"), "set_path_return_max_radius", "get_path_return_max_radius");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "path_search_max_polygons", PROPERTY_HINT_RANGE, "0,4096,1,or_greater"), "set_path_search_max_polygons", "get_path_search_max_polygons");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "path_search_max_distance"), "set_path_search_max_distance", "get_path_search_max_distance");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "background_path_search"), "set_background_path_search", "get_background_path_search");
 
 	ADD_GROUP("Avoidance", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "avoidance_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_avoidance_enabled", "get_avoidance_enabled");
@@ -286,6 +291,11 @@ void NavigationAgent3D::_notification(int p_what) {
 		} break;
 
 		case NOTIFICATION_EXIT_TREE: {
+			if (is_path_search_pending()) {
+				_cancel_path_search();
+				// Ask again on coming back.
+				repath_requested = true;
+			}
 			set_agent_parent(nullptr);
 			set_physics_process_internal(false);
 
@@ -387,6 +397,7 @@ NavigationAgent3D::NavigationAgent3D() {
 }
 
 NavigationAgent3D::~NavigationAgent3D() {
+	_cancel_path_search();
 	ERR_FAIL_NULL(NavigationServer3D::get_singleton());
 	NavigationServer3D::get_singleton()->free_rid(agent);
 	agent = RID(); // Pointless
@@ -714,7 +725,7 @@ void NavigationAgent3D::set_target_position(Vector3 p_position) {
 	target_position = p_position;
 	target_position_submitted = true;
 
-	_request_repath();
+	_request_repath(true);
 }
 
 Vector3 NavigationAgent3D::get_target_position() const {
@@ -730,6 +741,19 @@ Vector3 NavigationAgent3D::get_next_path_position() {
 		return agent_parent->get_global_position();
 	} else {
 		return navigation_path[navigation_path_index] - Vector3(0, path_height_offset, 0);
+	}
+}
+
+void NavigationAgent3D::set_background_path_search(bool p_enabled) {
+	if (background_path_search == p_enabled) {
+		return;
+	}
+
+	_cancel_path_search();
+	background_path_search = p_enabled;
+
+	if (target_position_submitted) {
+		_request_repath();
 	}
 }
 
@@ -814,10 +838,14 @@ void NavigationAgent3D::_update_navigation() {
 
 	Vector3 origin = agent_parent->get_global_position();
 
+	_take_up_path();
+
 	bool reload_path = false;
 
 	if (NavigationServer3D::get_singleton()->agent_is_map_changed(agent)) {
 		reload_path = true;
+		// A search that is still running may have used the old map.
+		repath_requested = background_path_search;
 	} else if (navigation_result->get_path().is_empty()) {
 		reload_path = true;
 	} else {
@@ -837,7 +865,12 @@ void NavigationAgent3D::_update_navigation() {
 		}
 	}
 
-	if (reload_path) {
+	if (background_path_search) {
+		// The current path is followed until the new one is in.
+		if (path_search.is_null() && (reload_path || repath_requested)) {
+			_start_path_search(origin);
+		}
+	} else if (reload_path) {
 		navigation_query->set_start_position(origin);
 		navigation_query->set_target_position(target_position);
 		navigation_query->set_navigation_layers(navigation_layers);
@@ -878,7 +911,7 @@ void NavigationAgent3D::_update_navigation() {
 		// Advance waypoints if possible.
 		_advance_waypoints(origin);
 		// Keep navigation running even after reaching the last waypoint if the target is reachable.
-		if (last_waypoint_reached && !_is_target_reachable()) {
+		if (last_waypoint_reached && !is_path_search_pending() && !_is_target_reachable()) {
 			_transition_to_navigation_finished();
 		}
 	}
@@ -902,11 +935,75 @@ void NavigationAgent3D::_advance_waypoints(const Vector3 &p_origin) {
 	}
 }
 
-void NavigationAgent3D::_request_repath() {
-	navigation_result->reset();
+void NavigationAgent3D::_request_repath(bool p_keep_path) {
 	target_reached = false;
 	navigation_finished = false;
+
+	if (background_path_search) {
+		repath_requested = true;
+		if (p_keep_path) {
+			return;
+		}
+		// The map or the layers changed, so a running search is of no use either.
+		_cancel_path_search();
+		repath_requested = true;
+	}
+
+	navigation_result->reset();
 	last_waypoint_reached = false;
+}
+
+void NavigationAgent3D::_start_path_search(const Vector3 &p_origin) {
+	repath_requested = false;
+
+	// The setters write to navigation_query at any time, so the worker thread gets its own.
+	path_search.instantiate();
+	path_search->result.instantiate();
+	path_search->query.instantiate();
+
+	const Ref<NavigationPathQueryParameters3D> &query = path_search->query;
+	query->set_map(get_navigation_map());
+	query->set_start_position(p_origin);
+	query->set_target_position(target_position);
+	query->set_navigation_layers(navigation_layers);
+	query->set_metadata_flags(path_metadata_flags);
+	query->set_pathfinding_algorithm(pathfinding_algorithm);
+	query->set_path_postprocessing(path_postprocessing);
+	query->set_simplify_path(simplify_path);
+	query->set_simplify_epsilon(simplify_epsilon);
+	query->set_path_return_max_length(path_return_max_length);
+	query->set_path_return_max_radius(path_return_max_radius);
+	query->set_path_search_max_polygons(path_search_max_polygons);
+	query->set_path_search_max_distance(path_search_max_distance);
+
+	NavigationPathSearch3D::submit(path_search);
+}
+
+void NavigationAgent3D::_take_up_path() {
+	if (path_search.is_null() || !path_search->is_done()) {
+		return;
+	}
+
+	navigation_result = path_search->result;
+	path_search.unref();
+
+	// The first point is where the agent stood when it asked. It has moved on, so don't turn back for it.
+	navigation_path_index = navigation_result->get_path().size() > 1 ? 1 : 0;
+	navigation_finished = false;
+	last_waypoint_reached = false;
+
+#ifdef DEBUG_ENABLED
+	debug_path_dirty = true;
+#endif // DEBUG_ENABLED
+	emit_signal(SNAME("path_changed"));
+}
+
+void NavigationAgent3D::_cancel_path_search() {
+	repath_requested = false;
+	if (path_search.is_valid()) {
+		path_search->cancel();
+		path_search.unref();
+	}
 }
 
 bool NavigationAgent3D::_is_last_waypoint() const {
@@ -987,6 +1084,7 @@ void NavigationAgent3D::_trigger_waypoint_reached() {
 }
 
 void NavigationAgent3D::_transition_to_navigation_finished() {
+	_cancel_path_search();
 	navigation_finished = true;
 	target_position_submitted = false;
 

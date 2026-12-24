@@ -101,6 +101,12 @@
 				Returns [code]true[/code] if [method get_final_position] is within [member target_desired_distance] of the [member target_position].
 			</description>
 		</method>
+		<method name="is_path_search_pending" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if a new path was asked for and is not in yet. Only with [member background_path_search]. Until then the agent keeps following its old path.
+			</description>
+		</method>
 		<method name="is_target_reached" qualifiers="const">
 			<return type="bool" />
 			<description>
@@ -158,6 +164,9 @@
 		</member>
 		<member name="avoidance_priority" type="float" setter="set_avoidance_priority" getter="get_avoidance_priority" default="1.0">
 			The agent does not adjust the velocity for other agents that would match the [member avoidance_mask] but have a lower [member avoidance_priority]. This in turn makes the other agents with lower priority adjust their velocities even more to avoid collision with this agent.
+		</member>
+		<member name="background_path_search" type="bool" setter="set_background_path_search" getter="get_background_path_search" default="false">
+			If [code]true[/code], paths are searched on worker threads. A new path arrives a few physics frames after it was asked for, and the agent follows its old path until then. See [method is_path_search_pending].
 		</member>
 		<member name="debug_enabled" type="bool" setter="set_debug_enabled" getter="get_debug_enabled" default="false">
 			If [code]true[/code] shows debug visuals for this agent.

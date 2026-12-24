@@ -33,6 +33,7 @@
 #include "scene/main/node.h"
 #include "servers/navigation_3d/navigation_constants_3d.h"
 #include "servers/navigation_3d/navigation_path_query_parameters_3d.h"
+#include "scene/3d/navigation/navigation_path_search_3d.h"
 #include "servers/navigation_3d/navigation_path_query_result_3d.h"
 
 class ArrayMesh;
@@ -80,6 +81,10 @@ class NavigationAgent3D : public Node {
 	Ref<NavigationPathQueryParameters3D> navigation_query;
 	Ref<NavigationPathQueryResult3D> navigation_result;
 	int navigation_path_index = 0;
+
+	bool background_path_search = false;
+	Ref<NavigationPathSearch3D> path_search;
+	bool repath_requested = false;
 
 	// the velocity result of the avoidance simulation step
 	Vector3 safe_velocity;
@@ -224,6 +229,10 @@ public:
 	void set_path_search_max_distance(float p_distance);
 	float get_path_search_max_distance() const;
 
+	void set_background_path_search(bool p_enabled);
+	bool get_background_path_search() const { return background_path_search; }
+	bool is_path_search_pending() const { return repath_requested || path_search.is_valid(); }
+
 	float get_path_length() const;
 
 	Vector3 get_next_path_position();
@@ -282,7 +291,10 @@ private:
 
 	void _update_navigation();
 	void _advance_waypoints(const Vector3 &p_origin);
-	void _request_repath();
+	void _request_repath(bool p_keep_path = false);
+	void _start_path_search(const Vector3 &p_origin);
+	void _take_up_path();
+	void _cancel_path_search();
 
 	bool _is_last_waypoint() const;
 	void _move_to_next_waypoint();

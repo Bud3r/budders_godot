@@ -82,7 +82,10 @@ ObjectID ManagedCallable::get_object() const {
 	if (object_id != ObjectID()) {
 		return object_id;
 	}
-	return CSharpLanguage::get_singleton()->get_managed_callable_middleman()->get_instance_id();
+	// RenderingDevice still hands out read back data while it closes, after C# is gone.
+	const CSharpLanguage *language = CSharpLanguage::get_singleton();
+	const ManagedCallableMiddleman *middleman = language ? language->get_managed_callable_middleman() : nullptr;
+	return middleman ? middleman->get_instance_id() : ObjectID();
 }
 
 int ManagedCallable::get_argument_count(bool &r_is_valid) const {
@@ -92,6 +95,10 @@ int ManagedCallable::get_argument_count(bool &r_is_valid) const {
 void ManagedCallable::call(const Variant **p_arguments, int p_argcount, Variant &r_return_value, Callable::CallError &r_call_error) const {
 	r_call_error.error = Callable::CallError::CALL_ERROR_INVALID_METHOD; // Can't find anything better
 	r_return_value = Variant();
+
+	if (!GDMono::get_singleton()) {
+		return;
+	}
 
 	ERR_FAIL_NULL(delegate_handle.value);
 

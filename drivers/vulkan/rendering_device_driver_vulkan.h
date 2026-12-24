@@ -490,7 +490,9 @@ private:
 		VkShaderStageFlags vk_push_constant_stages = 0;
 		TightLocalVector<VkPipelineShaderStageCreateInfo> vk_stages_create_info;
 		TightLocalVector<VkDescriptorSetLayout> vk_descriptor_set_layouts;
-		TightLocalVector<respv::Shader> respv_stage_shaders;
+		// Stages still in the container's compressed form, for shaders whose modules are only made while
+		// one of their pipelines is created. Empty when `vk_stages_create_info` holds the modules.
+		TightLocalVector<RenderingShaderContainer::Shader> packed_stages;
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;

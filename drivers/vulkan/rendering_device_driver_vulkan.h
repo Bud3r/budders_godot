@@ -600,7 +600,7 @@ private:
 	struct PipelineCache {
 		String file_path;
 		size_t current_size = 0;
-		Vector<uint8_t> buffer; // Header then data.
+		Vector<uint8_t> buffer; // Only the header: the driver has its own copy of the data.
 		VkPipelineCache vk_cache = VK_NULL_HANDLE;
 	};
 

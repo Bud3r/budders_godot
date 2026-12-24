@@ -268,6 +268,8 @@ void ShaderRD::_initialize_version(Version *p_version) {
 	p_version->variant_data.resize(variant_defines.size());
 	p_version->group_compilation_tasks.resize_initialized(group_enabled.size());
 	p_version->group_loaded_from_cache.resize_initialized(group_enabled.size());
+	p_version->group_started.clear();
+	p_version->group_started.resize_initialized(group_enabled.size());
 }
 
 void ShaderRD::_clear_version(Version *p_version) {
@@ -719,6 +721,9 @@ void ShaderRD::_allocate_placeholders(Version *p_version, int p_group) {
 
 	for (uint32_t i = 0; i < group_to_variant_map[p_group].size(); i++) {
 		int variant_id = group_to_variant_map[p_group][i];
+		if (!variants_enabled[variant_id]) {
+			continue; // Disabled.
+		}
 		RID shader = RD::get_singleton()->shader_create_placeholder();
 		{
 			p_version->variants.write[variant_id] = shader;
@@ -734,6 +739,7 @@ void ShaderRD::_compile_version_start(Version *p_version, int p_group) {
 	}
 
 	p_version->dirty = false;
+	p_version->group_started.write[p_group] = true;
 
 #if ENABLE_SHADER_CACHE
 	if (shader_cache_user_dir_valid || shader_cache_res_dir_valid) {
@@ -963,7 +969,11 @@ void ShaderRD::enable_group(int p_group) {
 	for (const RID &version_rid : version_owner.get_owned_list()) {
 		Version *version = version_owner.get_or_null(version_rid);
 		version->mutex->lock();
-		_compile_version_start(version, p_group);
+		// A version whose code is set on another thread right now may have seen the group enabled and started it already,
+		// or is waiting to be compiled and will start it itself. Compiling it twice would fill the same shaders twice.
+		if (!version->dirty && !version->variants.is_empty() && !version->group_started[p_group]) {
+			_compile_version_start(version, p_group);
+		}
 		version->mutex->unlock();
 	}
 }

@@ -47,9 +47,6 @@
 
 #include <drivers/vulkan/godot_vulkan.h>
 
-#include <memory>
-#include <vector>
-
 class FileAccess;
 
 // Design principles:
@@ -500,19 +497,6 @@ private:
 		TightLocalVector<uint64_t> original_stage_size;
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
 	};
-
-	// The packed shaders pipelines were last created from, parsed. Pipelines of one shader tend to come together.
-	struct ParsedShader {
-		const ShaderInfo *shader = nullptr;
-		std::shared_ptr<const std::vector<respv::Shader>> stages;
-		uint64_t last_used = 0;
-	};
-	static constexpr uint32_t MAX_PARSED_SHADERS = 32;
-	Mutex parsed_shaders_mutex;
-	LocalVector<ParsedShader> parsed_shaders;
-	uint64_t parsed_shaders_clock = 0;
-
-	std::shared_ptr<const std::vector<respv::Shader>> _get_parsed_stages(const ShaderInfo *p_shader);
 
 public:
 	virtual ShaderID shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) override final;

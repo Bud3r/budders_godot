@@ -707,16 +707,16 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 
 		if (!voxelgi_enabled) {
 			for (uint32_t ubershader = 0; ubershader < 2; ubershader++) {
-				const uint32_t base = ubershader * SHADER_VERSION_COLOR_PASS;
-				shader.set_variant_enabled(base + SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI, false);
-				shader.set_variant_enabled(base + SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW, false);
+				const uint32_t base = ubershader * ShaderVersion::SHADER_VERSION_COLOR_PASS;
+				shader.set_variant_enabled(base + ShaderVersion::SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI, false);
+				shader.set_variant_enabled(base + ShaderVersion::SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW, false);
 			}
 		}
 
 		if (!lightmaps_enabled) {
 			for (int i = 0; i < SHADER_COLOR_PASS_FLAG_COUNT; i++) {
 				if (i & SHADER_COLOR_PASS_FLAG_LIGHTMAP) {
-					shader.set_variant_enabled(SHADER_VERSION_COLOR_PASS * 2 + i, false);
+					shader.set_variant_enabled(ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + i, false);
 				}
 			}
 		}

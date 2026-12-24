@@ -86,6 +86,7 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 	/* Scene Shader */
 
 	SceneShaderForwardClustered scene_shader;
+	PagedArray<RID> no_instances;
 
 public:
 	/* Framebuffer */

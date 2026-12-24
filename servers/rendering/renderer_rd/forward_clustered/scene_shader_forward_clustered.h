@@ -351,6 +351,8 @@ public:
 	ShaderCompiler compiler;
 	bool emulate_point_size = false;
 	bool depth_prepass_enabled = false;
+	bool voxelgi_enabled = true;
+	bool lightmaps_enabled = true;
 
 	RID default_shader;
 	RID default_material;

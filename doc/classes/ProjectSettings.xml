@@ -3114,6 +3114,9 @@
 			The number of rays to throw per frame when computing signed distance field global illumination. Higher values lead to a less noisy result, at the cost of performance. See also [member rendering/global_illumination/sdfgi/frames_to_converge] and [member rendering/global_illumination/sdfgi/frames_to_update_lights].
 			[b]Note:[/b] This property is only read when the project starts. To control SDFGI quality at runtime, call [method RenderingServer.environment_set_sdfgi_ray_count] instead.
 		</member>
+		<member name="rendering/global_illumination/voxel_gi/compile_shaders" type="bool" setter="" getter="" default="true">
+			If [code]false[/code], the Forward+ renderer does not compile the shader variants that [VoxelGI] needs, and [VoxelGI] nodes have no effect. Turn this off in a project that does not use [VoxelGI], to load fewer shaders when SDFGI, SSR or FSR 2 is used.
+		</member>
 		<member name="rendering/global_illumination/voxel_gi/quality" type="int" setter="" getter="" default="0">
 			The VoxelGI quality to use. High quality leads to more precise lighting and better reflections, but is slower to render. This setting does not affect the baked data and doesn't require baking the [VoxelGI] again to apply.
 			[b]Note:[/b] This property is only read when the project starts. To control VoxelGI quality at runtime, call [method RenderingServer.voxel_gi_set_quality] instead.
@@ -3166,6 +3169,9 @@
 			- AMD GPUs: HIP libraries
 			- Intel GPUs: SYCL libraries
 			If no GPU acceleration is configured on the system, multi-threaded CPU-based denoising will be performed instead. This CPU-based denoising is significantly slower than the JNLM denoiser in most cases.
+		</member>
+		<member name="rendering/lightmapping/lightmap_gi/compile_shaders" type="bool" setter="" getter="" default="true">
+			If [code]false[/code], the Forward+ renderer does not compile the shader variants that [LightmapGI] needs, and baked lightmaps have no effect. Turn this off in a project that does not use [LightmapGI], to load fewer shaders when SDFGI, SSR or FSR 2 is used.
 		</member>
 		<member name="rendering/lightmapping/lightmap_gi/use_bicubic_filter" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], applies a bicubic filter during lightmap sampling. This makes lightmaps look much smoother, at a moderate performance cost.

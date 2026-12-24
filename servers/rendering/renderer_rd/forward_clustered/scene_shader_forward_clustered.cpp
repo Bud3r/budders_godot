@@ -652,6 +652,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 	emulate_point_size = !RD::get_singleton()->has_feature(RD::SUPPORTS_POINT_SIZE);
 
 	depth_prepass_enabled = GLOBAL_GET("rendering/driver/depth_prepass/enable");
+	voxelgi_enabled = GLOBAL_GET("rendering/global_illumination/voxel_gi/compile_shaders");
+	lightmaps_enabled = GLOBAL_GET("rendering/lightmapping/lightmap_gi/compile_shaders");
 
 	{
 		Vector<ShaderRD::VariantDefine> shader_versions;
@@ -702,6 +704,22 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		Vector<uint64_t> dynamic_buffers;
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
 		shader.initialize(shader_versions, p_defines, Vector<RD::PipelineImmutableSampler>(), dynamic_buffers);
+
+		if (!voxelgi_enabled) {
+			for (uint32_t ubershader = 0; ubershader < 2; ubershader++) {
+				const uint32_t base = ubershader * SHADER_VERSION_COLOR_PASS;
+				shader.set_variant_enabled(base + SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI, false);
+				shader.set_variant_enabled(base + SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW, false);
+			}
+		}
+
+		if (!lightmaps_enabled) {
+			for (int i = 0; i < SHADER_COLOR_PASS_FLAG_COUNT; i++) {
+				if (i & SHADER_COLOR_PASS_FLAG_LIGHTMAP) {
+					shader.set_variant_enabled(SHADER_VERSION_COLOR_PASS * 2 + i, false);
+				}
+			}
+		}
 
 		if (RendererCompositorRD::get_singleton()->is_xr_enabled()) {
 			shader.enable_group(SHADER_GROUP_MULTIVIEW);

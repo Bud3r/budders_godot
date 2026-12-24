@@ -1044,7 +1044,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 					inst->gi_offset_cache = 0xFFFFFFFF;
 				}
 
-			} else if (inst->lightmap_sh) {
+			} else if (inst->lightmap_sh && scene_shader.lightmaps_enabled) {
 				if (lightmap_captures_used < scene_state.max_lightmap_captures) {
 					const Color *src_capture = inst->lightmap_sh->sh;
 					LightmapCaptureData &lcd = scene_state.lightmap_captures[lightmap_captures_used];
@@ -1819,6 +1819,20 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool ce_needs_motion_vectors = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_NEEDS_MOTION_VECTORS);
 	bool ce_needs_normal_roughness = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_NEEDS_ROUGHNESS);
 	bool ce_needs_separate_specular = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_NEEDS_SEPARATE_SPECULAR);
+
+	// Without their shader variants, render as if the scene had none of these.
+	if (!scene_shader.voxelgi_enabled) {
+		if (p_render_data->voxel_gi_instances->size() > 0) {
+			WARN_PRINT_ONCE("VoxelGI has no effect while rendering/global_illumination/voxel_gi/compile_shaders is off.");
+		}
+		p_render_data->voxel_gi_instances = &no_instances;
+	}
+	if (!scene_shader.lightmaps_enabled) {
+		if (p_render_data->lightmaps->size() > 0) {
+			WARN_PRINT_ONCE("Lightmaps have no effect while rendering/lightmapping/lightmap_gi/compile_shaders is off.");
+		}
+		p_render_data->lightmaps = &no_instances;
+	}
 
 	// sdfgi first
 	_update_sdfgi(p_render_data);

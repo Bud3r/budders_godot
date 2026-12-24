@@ -4341,6 +4341,41 @@ static String _unpack_shader_stage(const RenderingShaderContainer::Shader &p_sta
 	return String();
 }
 
+std::shared_ptr<const std::vector<respv::Shader>> RenderingDeviceDriverVulkan::_get_parsed_stages(const ShaderInfo *p_shader) {
+	{
+		MutexLock lock(parsed_shaders_mutex);
+		for (ParsedShader &parsed : parsed_shaders) {
+			if (parsed.shader == p_shader) {
+				parsed.last_used = ++parsed_shaders_clock;
+				return parsed.stages;
+			}
+		}
+	}
+
+	std::shared_ptr<std::vector<respv::Shader>> stages = std::make_shared<std::vector<respv::Shader>>();
+	stages->reserve(p_shader->packed_stages.size());
+	for (const RenderingShaderContainer::Shader &packed : p_shader->packed_stages) {
+		PackedByteArray spirv;
+		// A stage that cannot be unpacked or parsed stays empty.
+		stages->push_back(_unpack_shader_stage(packed, spirv).is_empty() ? respv::Shader(spirv.ptr(), spirv.size(), true) : respv::Shader());
+	}
+
+	MutexLock lock(parsed_shaders_mutex);
+	ParsedShader entry = { p_shader, stages, ++parsed_shaders_clock };
+	if (parsed_shaders.size() < MAX_PARSED_SHADERS) {
+		parsed_shaders.push_back(entry);
+	} else {
+		uint32_t oldest = 0;
+		for (uint32_t i = 1; i < parsed_shaders.size(); i++) {
+			if (parsed_shaders[i].last_used < parsed_shaders[oldest].last_used) {
+				oldest = i;
+			}
+		}
+		parsed_shaders[oldest] = entry;
+	}
+	return stages;
+}
+
 RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) {
 	ShaderReflection shader_refl = p_shader_container->get_shader_reflection();
 	ShaderInfo shader_info;
@@ -4605,6 +4640,15 @@ void RenderingDeviceDriverVulkan::shader_free(ShaderID p_shader) {
 	vkDestroyPipelineLayout(vk_device, shader_info->vk_pipeline_layout, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_LAYOUT));
 
 	shader_destroy_modules(p_shader);
+
+	{
+		MutexLock lock(parsed_shaders_mutex);
+		for (uint32_t i = 0; i < parsed_shaders.size(); i++) {
+			if (parsed_shaders[i].shader == shader_info) {
+				parsed_shaders.remove_at_unordered(i--);
+			}
+		}
+	}
 
 	VersatileResource::free(resources_allocator, shader_info);
 }
@@ -6220,26 +6264,21 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 	respv_shader_modules.clear();
 	specialization_entries.clear();
 
+	std::shared_ptr<const std::vector<respv::Shader>> parsed_stages;
+	if (p_specialization_constants.size() && !shader_info->packed_stages.is_empty()) {
+		parsed_stages = _get_parsed_stages(shader_info);
+	}
+
 	String unpack_error;
 	for (uint32_t i = 0; i < shader_info->vk_stages_create_info.size(); i++) {
 		vk_pipeline_stages[i] = shader_info->vk_stages_create_info[i];
 
 		const bool is_packed = i < shader_info->packed_stages.size();
-		if (is_packed && unpack_error.is_empty()) {
-			unpack_error = _unpack_shader_stage(shader_info->packed_stages[i], unpacked_spirv);
-		}
-		if (!unpack_error.is_empty()) {
-			break;
-		}
-
 		if (p_specialization_constants.size()) {
 			bool use_pipeline_spec_constants = true;
 			// Attempt to optimize the shader using re-spirv before relying on the driver.
-			respv::Shader respv_shader;
-			if (is_packed) {
-				respv_shader = respv::Shader(unpacked_spirv.ptr(), unpacked_spirv.size(), true);
-			}
-			if (!respv_shader.empty()) {
+			if (is_packed && !(*parsed_stages)[i].empty()) {
+				const respv::Shader &respv_shader = (*parsed_stages)[i];
 #if RECORD_PIPELINE_STATISTICS
 				uint64_t respv_start_time = OS::get_singleton()->get_ticks_usec();
 #endif
@@ -6321,6 +6360,11 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 
 		if (is_packed && vk_pipeline_stages[i].module == VK_NULL_HANDLE) {
 			// Not optimized: use the shader as it is.
+			unpack_error = _unpack_shader_stage(shader_info->packed_stages[i], unpacked_spirv);
+			if (!unpack_error.is_empty()) {
+				break;
+			}
+
 			VkShaderModuleCreateInfo shader_module_create_info = {};
 			shader_module_create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
 			shader_module_create_info.pCode = (const uint32_t *)(unpacked_spirv.ptr());

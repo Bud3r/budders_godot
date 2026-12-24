@@ -126,6 +126,9 @@ struct NavigationPoly {
 	/// The distance to the destination (h cost).
 	real_t distance_to_destination = 0.0;
 
+	/// The search that last wrote this record. Records of older searches count as unvisited.
+	uint32_t search_id = 0;
+
 	/// The total travel cost (f cost).
 	real_t total_travel_cost() const {
 		return traveled_distance + distance_to_destination;

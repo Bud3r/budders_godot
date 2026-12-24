@@ -53,6 +53,29 @@ public:
 		bool in_use = false;
 		uint32_t slot_index = 0;
 		AHashMap<const Nav3D::Polygon *, uint32_t> poly_to_id;
+		uint32_t search_id = 0;
+
+		// Forgets the last search without writing to the record of every polygon on the map.
+		void begin_search() {
+			traversable_polys.clear();
+			search_id++;
+			if (search_id == 0) {
+				for (Nav3D::NavigationPoly &poly : path_corridor) {
+					poly.search_id = 0;
+				}
+				search_id = 1;
+			}
+		}
+
+		// Every record a search reaches must be fetched through here first.
+		_FORCE_INLINE_ Nav3D::NavigationPoly &visit(uint32_t p_id) {
+			Nav3D::NavigationPoly &poly = path_corridor[p_id];
+			if (poly.search_id != search_id) {
+				poly.reset();
+				poly.search_id = search_id;
+			}
+			return poly;
+		}
 	};
 
 	struct NavMeshPathQueryTask3D {

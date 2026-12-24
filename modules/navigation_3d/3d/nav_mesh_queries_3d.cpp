@@ -271,7 +271,6 @@ void NavMeshQueries3D::_query_task_search_polygon_connections(NavMeshPathQueryTa
 
 	Heap<NavigationPoly *, NavPolyTravelCostGreaterThan, NavPolyHeapIndexer>
 			&traversable_polys = p_query_task.path_query_slot->traversable_polys;
-	LocalVector<NavigationPoly> &navigation_polys = p_query_task.path_query_slot->path_corridor;
 
 	real_t poly_travel_cost = p_least_cost_poly.poly->owner->get_travel_cost();
 
@@ -279,7 +278,7 @@ void NavMeshQueries3D::_query_task_search_polygon_connections(NavMeshPathQueryTa
 	real_t new_traveled_distance = p_least_cost_poly.entry.distance_to(new_entry) * poly_travel_cost + p_poly_enter_cost + p_least_cost_poly.traveled_distance;
 
 	// Check if the neighbor polygon has already been processed.
-	NavigationPoly &neighbor_poly = navigation_polys[p_query_task.path_query_slot->poly_to_id[p_connection.polygon]];
+	NavigationPoly &neighbor_poly = p_query_task.path_query_slot->visit(p_query_task.path_query_slot->poly_to_id[p_connection.polygon]);
 	if (new_traveled_distance < neighbor_poly.traveled_distance) {
 		// Add the polygon to the heap of polygons to traverse next.
 		neighbor_poly.back_navigation_poly_id = p_least_cost_id;
@@ -311,15 +310,12 @@ void NavMeshQueries3D::_query_task_build_path_corridor(NavMeshPathQueryTask3D &p
 	// Heap of polygons to travel next.
 	Heap<NavigationPoly *, NavPolyTravelCostGreaterThan, NavPolyHeapIndexer>
 			&traversable_polys = p_query_task.path_query_slot->traversable_polys;
-	traversable_polys.clear();
+	p_query_task.path_query_slot->begin_search();
 
 	LocalVector<NavigationPoly> &navigation_polys = p_query_task.path_query_slot->path_corridor;
-	for (NavigationPoly &polygon : navigation_polys) {
-		polygon.reset();
-	}
 
 	// Initialize the matching navigation polygon.
-	NavigationPoly &begin_navigation_poly = navigation_polys[p_query_task.path_query_slot->poly_to_id[begin_poly]];
+	NavigationPoly &begin_navigation_poly = p_query_task.path_query_slot->visit(p_query_task.path_query_slot->poly_to_id[begin_poly]);
 	begin_navigation_poly.poly = begin_poly;
 	begin_navigation_poly.entry = begin_point;
 	begin_navigation_poly.back_navigation_edge_pathway_start = begin_point;
@@ -332,7 +328,6 @@ void NavMeshQueries3D::_query_task_build_path_corridor(NavMeshPathQueryTask3D &p
 
 	const Polygon *reachable_end = nullptr;
 	real_t distance_to_reachable_end = FLT_MAX;
-	bool is_reachable = true;
 	real_t poly_enter_cost = 0.0;
 
 	const HashMap<const NavBaseIteration3D *, LocalVector<LocalVector<Nav3D::Connection>>> &navbases_polygons_external_connections = p_map_iteration.navbases_polygons_external_connections;
@@ -386,8 +381,6 @@ void NavMeshQueries3D::_query_task_build_path_corridor(NavMeshPathQueryTask3D &p
 		// unreachable.
 		if (traversable_polys.is_empty()) {
 			// Thus use the further reachable polygon
-			ERR_BREAK_MSG(is_reachable == false, "Invalid navigation index or connection pointers. Check preceding navmesh geometry or placement errors.");
-			is_reachable = false;
 			if (reachable_end == nullptr) {
 				// The path is not found and there is not a way out.
 				break;
@@ -431,26 +424,19 @@ void NavMeshQueries3D::_query_task_build_path_corridor(NavMeshPathQueryTask3D &p
 				return;
 			}
 
-			for (NavigationPoly &nav_poly : navigation_polys) {
-				nav_poly.poly = nullptr;
-				nav_poly.traveled_distance = FLT_MAX;
-			}
-			uint32_t _bp_id = p_query_task.path_query_slot->poly_to_id[begin_poly];
-			navigation_polys[_bp_id].poly = begin_poly;
-			navigation_polys[_bp_id].traveled_distance = 0;
-			least_cost_id = _bp_id;
-			reachable_end = nullptr;
+			// This search already holds the way to that polygon, there is no need to search again.
+			least_cost_id = p_query_task.path_query_slot->poly_to_id[reachable_end];
+			found_route = true;
+			break;
 		} else {
 			// Pop the polygon with the lowest travel cost from the heap of traversable polygons.
 			least_cost_id = p_query_task.path_query_slot->poly_to_id[traversable_polys.pop()->poly];
 
 			// Store the farthest reachable end polygon in case our goal is not reachable.
-			if (is_reachable) {
-				real_t distance = navigation_polys[least_cost_id].entry.distance_squared_to(p_target_position);
-				if (distance_to_reachable_end > distance) {
-					distance_to_reachable_end = distance;
-					reachable_end = navigation_polys[least_cost_id].poly;
-				}
+			real_t distance = navigation_polys[least_cost_id].entry.distance_squared_to(p_target_position);
+			if (distance_to_reachable_end > distance) {
+				distance_to_reachable_end = distance;
+				reachable_end = navigation_polys[least_cost_id].poly;
 			}
 
 			// Check if we reached the end

@@ -984,11 +984,16 @@ void NavigationAgent3D::_take_up_path() {
 		return;
 	}
 
+	const Vector3 asked_from = path_search->query->get_start_position();
 	navigation_result = path_search->result;
 	path_search.unref();
 
 	// The first point is where the agent stood when it asked. It has moved on, so don't turn back for it.
-	navigation_path_index = navigation_result->get_path().size() > 1 ? 1 : 0;
+	// Unless it stood off the navigation mesh: then that point is the way back onto it.
+	navigation_path_index = 0;
+	if (navigation_result->get_path().size() > 1 && _is_within_waypoint_distance(asked_from)) {
+		navigation_path_index = 1;
+	}
 	navigation_finished = false;
 	last_waypoint_reached = false;
 
